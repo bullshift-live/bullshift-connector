@@ -6,6 +6,6 @@
 - [x] Implement demo/relay.mjs. Bind to loopback, use separate role tokens and tear down both sockets after a disconnect. The demo relay is single-pair and must never be used as an account router.
 - [x] Implement a packaged Desktop screen in the client feature branch. Keep keys out of the renderer, pin the connector and display the full device fingerprint.
 - [x] Run npm test against the actual connector over the relay. Verify a positive round trip, rejection of a different device and an untrusted connector, expiry and malformed input. Check intercepted relay payloads for a unique marker.
-- [ ] Build and exercise the Desktop entry point. Commit each repository independently and open linked draft PRs against dev.
+- [x] Build and exercise the Desktop entry point. Commit each repository independently and open linked draft PRs against dev.
 
 Mobile pairing, account routing and Gmail follow this transport milestone; production credentials do not enter this prototype.
