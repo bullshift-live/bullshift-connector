@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('connectorSetup', {
+  connectGmail: () => ipcRenderer.invoke('setup:gmail-connect'),
+  cancelGmail: () => ipcRenderer.invoke('setup:gmail-cancel'),
+  disconnectGmail: () => ipcRenderer.invoke('setup:gmail-disconnect'),
   state: () => ipcRenderer.invoke('setup:state'),
   pair: () => ipcRenderer.invoke('setup:pair'),
   cancelPair: () => ipcRenderer.invoke('setup:cancel-pair'),

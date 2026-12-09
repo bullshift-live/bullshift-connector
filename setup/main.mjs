@@ -1,7 +1,10 @@
 import { X509Certificate } from 'node:crypto';
 import { join } from 'node:path';
+import { readGmailClient } from './gmail-client.mjs';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, clipboard, ipcMain, safeStorage } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, safeStorage, shell } from 'electron';
+import { authorizeGmail, refreshGmailAccess, revokeGmail } from './gmail-oauth.mjs';
+import { searchGmail } from '../gmail-search.mjs';
 import { runConnector } from '../connector.mjs';
 import { publishLocalCertificate, readLocalDesktop } from './local-peer.mjs';
 import { pairAccount } from './pairing.mjs';
@@ -17,6 +20,9 @@ let action;
 let origin;
 let profileEnvironment;
 let localCandidate;
+let gmailClient;
+let consent;
+let gmailAccess = new AbortController();
 let state = { phase: 'booting', revision: 0 };
 
 function relayOrigin() {
@@ -35,6 +41,99 @@ function update(changes) {
   if (window && !window.isDestroyed()) window.webContents.send('setup:state-changed', state);
 }
 
+async function loadGmailClient() {
+  const path = app.isPackaged ? join(process.resourcesPath, 'gmail-desktop-client.json') :
+    process.env.BULLSHIFT_GMAIL_DESKTOP_CLIENT_FILE || new URL('./gmail-desktop-client.json', import.meta.url);
+  return readGmailClient(path).catch(() => undefined);
+}
+
+function cancelGmailAccess() {
+  gmailAccess.abort();
+  consent?.abort();
+}
+
+function gmailAuthRequired() {
+  return Object.assign(new Error('Gmail authorization required'), { code: 'GMAIL_AUTH_REQUIRED' });
+}
+
+async function privateSearch(query, signal) {
+  const grant = profile?.gmail;
+  if (gmailAccess.signal.aborted || !canPin() || !profile.peer || !gmailClient || grant?.clientId !== gmailClient.clientId || state.gmailReconnect) {
+    throw gmailAuthRequired();
+  }
+  const active = AbortSignal.any([signal, gmailAccess.signal, shutdown.signal]);
+  try {
+    active.throwIfAborted();
+    const accessToken = await refreshGmailAccess({ ...gmailClient, refreshToken: grant.refreshToken, signal: active });
+    const result = await searchGmail(query, accessToken, active);
+    active.throwIfAborted();
+    if (profile.gmail !== grant) throw gmailAuthRequired();
+    return result;
+  } catch (error) {
+    if (!active.aborted && profile.gmail === grant && error?.code === 'GMAIL_AUTH_REQUIRED') update({ gmailReconnect: true });
+    throw error;
+  }
+}
+
+async function connectGmail() {
+  if (!gmailClient || !canPin() || !profile.peer || (profile.gmail && !state.gmailReconnect)) return;
+  const controller = new AbortController();
+  consent = controller;
+  const signal = AbortSignal.any([controller.signal, shutdown.signal]);
+  update({ gmailBusy: true, gmailAuthorizing: true, message: '' });
+  let refreshToken;
+  try {
+    refreshToken = await authorizeGmail({ ...gmailClient, signal, openExternal: url => shell.openExternal(url) });
+    signal.throwIfAborted();
+    if (!canPin()) throw gmailAuthRequired();
+    const next = { ...profile, gmail: { clientId: gmailClient.clientId, refreshToken } };
+    await saveProfile(next, profileEnvironment);
+    if (signal.aborted || !canPin()) {
+      // A cancellation can arrive while the atomic encrypted write is in flight.
+      await saveProfile(profile, profileEnvironment);
+      throw gmailAuthRequired();
+    }
+    profile = next;
+    gmailAccess = new AbortController();
+    refreshToken = undefined;
+    update({ gmailConnected: true, gmailReconnect: false });
+  } catch {
+    update({ message: signal.aborted ? 'Подключение Gmail отменено.' :
+      'Не удалось подключить Gmail. Проверьте согласие в Google и доступ к хранилищу ключей, затем повторите.' });
+  } finally {
+    if (refreshToken) await revokeGmail(refreshToken, AbortSignal.timeout(5000)).catch(() => {});
+    consent = undefined;
+    update({ gmailBusy: false, gmailAuthorizing: false });
+  }
+}
+
+async function revokeRemovedGrant(grant) {
+  if (!grant) return;
+  try {
+    await revokeGmail(grant.refreshToken, AbortSignal.timeout(5000));
+  } catch {
+    update({ message: 'Локальный доступ удалён. Проверьте разрешение коннектора в настройках безопасности Google.' });
+  }
+}
+
+async function disconnectGmail() {
+  if (!profile?.gmail) return;
+  const removed = profile.gmail;
+  cancelGmailAccess();
+  update({ gmailBusy: true, message: '' });
+  try {
+    const next = { ...profile, gmail: undefined };
+    await saveProfile(next, profileEnvironment);
+    profile = next;
+    update({ gmailConnected: false, gmailReconnect: false });
+    await revokeRemovedGrant(removed);
+  } catch {
+    update({ message: 'Не удалось удалить доступ Gmail из локального хранилища. Повторите отключение.' });
+  } finally {
+    update({ gmailBusy: false });
+  }
+}
+
 function startTransport() {
   if (!profile?.peer || !profile.token || transport || shutdown.signal.aborted) return;
   const controller = new AbortController();
@@ -43,7 +142,7 @@ function startTransport() {
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   update({ phase: 'connecting', message: '' });
   const done = Promise.resolve().then(() => runConnector({
-    url, token: profile.token, cert: profile.cert, key: profile.key, peer: profile.peer, signal,
+    url, token: profile.token, cert: profile.cert, key: profile.key, peer: profile.peer, signal, searchGmail: privateSearch,
     onStatus(phase) {
       if (!signal.aborted && (phase === 'waiting' || phase === 'offline') && phase !== state.phase) {
         update({ phase });
@@ -54,6 +153,7 @@ function startTransport() {
   }).catch((error) => {
     if (signal.aborted) return;
     if (error?.code === 'RELAY_UNAUTHORIZED') {
+      cancelGmailAccess();
       localCandidate = undefined;
       update({ phase: 'auth-expired', localStep: null, comparison: null, message: '' });
     } else {
@@ -86,7 +186,9 @@ async function pair() {
     });
     signal.throwIfAborted();
     update({ phase: 'saving-pair', pairCode: null });
-    const next = { ...profile, token, peer: undefined };
+    const removed = profile.gmail;
+    cancelGmailAccess();
+    const next = { ...profile, token, peer: undefined, gmail: undefined };
     try {
       await saveProfile(next, profileEnvironment);
     } catch {
@@ -94,7 +196,9 @@ async function pair() {
       return;
     }
     profile = next;
+    update({ gmailConnected: false, gmailReconnect: false });
     readyProfile();
+    await revokeRemovedGrant(removed);
   } catch (error) {
     if (!shutdown.signal.aborted) {
       const message = signal.aborted ? 'Привязка отменена.' :
@@ -112,7 +216,10 @@ function canPin() {
 
 async function savePeer(peer) {
   if (!canPin()) return false;
-  const next = { ...profile, peer };
+  const changed = profile.peer !== peer;
+  const removed = changed ? profile.gmail : undefined;
+  if (changed) cancelGmailAccess();
+  const next = { ...profile, peer, gmail: changed ? undefined : profile.gmail };
   try {
     await saveProfile(next, profileEnvironment);
   } catch {
@@ -127,7 +234,9 @@ async function savePeer(peer) {
   }
   localCandidate = undefined;
   update({ localStep: null, comparison: null, message: '' });
+  if (changed) update({ gmailConnected: false, gmailReconnect: false });
   readyProfile();
+  await revokeRemovedGrant(removed);
   return true;
 }
 
@@ -227,6 +336,9 @@ async function initialize() {
   window.once('closed', () => { window = undefined; });
 
   handle('state', () => state);
+  handle('gmail-connect', () => exclusive(connectGmail));
+  handle('gmail-cancel', () => consent?.abort());
+  handle('gmail-disconnect', () => exclusive(disconnectGmail));
   handle('pair', () => exclusive(pair));
   handle('cancel-pair', () => {
     if (state.phase === 'pairing') pairing?.abort();
@@ -265,8 +377,11 @@ async function initialize() {
       };
     }
     profile = await loadProfile(profileEnvironment);
+    gmailClient = await loadGmailClient();
     if (shutdown.signal.aborted) return;
-    update({ certificate: profile.cert, fingerprint: new X509Certificate(profile.cert).fingerprint256 });
+    update({ gmailConfigured: Boolean(gmailClient), gmailConnected: Boolean(profile.gmail),
+      gmailReconnect: Boolean(profile.gmail && profile.gmail.clientId !== gmailClient?.clientId),
+      certificate: profile.cert, fingerprint: new X509Certificate(profile.cert).fingerprint256 });
     readyProfile();
   } catch {
     update({ phase: 'profile-error' });

@@ -49,6 +49,11 @@ function validateProfile(profile) {
       profile.token.length > 512 || !/^[A-Za-z0-9._~+/-]+=*$/.test(profile.token))) {
     throw new Error('Invalid connector token.');
   }
+  if (profile.gmail !== undefined && (!profile.token || !profile.peer ||
+      typeof profile.gmail?.clientId !== 'string' || !profile.gmail.clientId ||
+      typeof profile.gmail.refreshToken !== 'string' || !profile.gmail.refreshToken || profile.gmail.refreshToken.length > 8192)) {
+    throw new Error('Invalid local Gmail grant.');
+  }
   if (profile.peer !== undefined) parseCertificate(profile.peer, clientAuth);
 }
 
@@ -116,8 +121,8 @@ export async function saveProfile(profile, environment) {
 
   let encrypted;
   try {
-    const { cert, key, token, peer } = profile;
-    encrypted = storage.encryptString(JSON.stringify({ cert, key, token, peer }));
+    const { cert, key, token, peer, gmail } = profile;
+    encrypted = storage.encryptString(JSON.stringify({ cert, key, token, peer, gmail }));
   } catch {
     throw new Error(keychainError);
   }

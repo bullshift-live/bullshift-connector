@@ -13,6 +13,18 @@ For the automatic Linux preview, use a signed-in Bullshift Desktop build with lo
 
 The setup window saves the connector identity, credential and trusted Desktop certificate together, encrypted through the OS keychain. The local exchange uses two public certificates under the current OS user's application-data directory. Each application rechecks the selected peer before accepting the comparison. Computers on different hosts can use the manual certificate flow.
 
+## Private Gmail search
+
+In the paired connector window, select **Подключить Gmail через Google** and approve read-only access in your system browser. Open **Private Gmail search** in the paired Bullshift Desktop window. Enter a search such as `from:alice@example.org after:2026/01/01`. Results show dates, subjects and attachment names for up to five messages. The connector keeps its refresh token in its encrypted local profile and asks Google directly on each search. Search works while the connector is running. The application does not sync the mailbox or add search history to Bullshift.
+
+**Отключить Gmail от коннектора** removes the local grant and requests revocation at Google. If Google cannot be reached, the window tells you to check the grant in your Google account. Changing the linked Bullshift account or trusted Desktop certificate requires connecting Gmail again. Cloud Gmail is a separate integration.
+
+### Configure Google for a preview build
+
+The release maintainer supplies a Google OAuth client of type **Desktop app** from a dedicated Google Cloud project with the Gmail API enabled. Use a separate project from cloud Gmail: Google revocation can invalidate grants for other clients in the same project. Configure the consent screen and add the intended test users before testing. Put the downloaded installed-app JSON at `setup/gmail-desktop-client.json` before building. The packager validates the installed-app configuration and copies only its client ID and installed-app secret. The original JSON stays outside the package and git. A build or unpackaged development run can also use `BULLSHIFT_GMAIL_DESKTOP_CLIENT_FILE` with a path to the downloaded file. The distributed Desktop OAuth client identifies the application and is public to anyone with the package. Never substitute web-server credentials or put user tokens there.
+
+The consent flow uses a local callback on 127.0.0.1 and PKCE. The scope is `https://www.googleapis.com/auth/gmail.readonly`. A build without its own Desktop OAuth client shows Gmail as unconfigured. Mail bodies, attachments and snippets are excluded from Google’s partial responses. The connector selects at most three filenames from the first eight nested MIME levels of each match. For public release, follow Google's restricted-scope verification requirements. [Google installed-app OAuth](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)
+
 ## Development
 
 Run `npm ci` and `npm run setup` for the setup window. `npm run setup:linux` builds an AppImage and a Debian package under `release/`. The packaged app connects to `https://api.bullshift.live`. For local development, set `BULLSHIFT_CONNECTOR_TEST_ORIGIN` to an HTTP origin on 127.0.0.1 or [::1]. The unpackaged app uses a separate test profile for this origin.

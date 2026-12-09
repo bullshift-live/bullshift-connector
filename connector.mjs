@@ -6,6 +6,8 @@ import WebSocket, { createWebSocketStream } from 'ws';
 
 const MAX_FRAME = 8192;
 const MAX_TEXT = 1024;
+const MAX_QUERY = 512;
+const MAX_REPLY = 16_384;
 const MAX_EXPIRY = 60_000;
 const REQUEST_TIMEOUT = 10_000;
 
@@ -34,17 +36,70 @@ function parseRequest(bytes) {
   }
 
   const now = Date.now();
-  if (request?.v !== 1 || request.op !== 'echo' ||
+  if (request?.v !== 1 || !['echo', 'gmail.search'].includes(request.op) ||
       typeof request.id !== 'string' || request.id.length === 0 || request.id.length > 128 ||
       !Number.isSafeInteger(request.expiresAt) ||
       request.expiresAt <= now || request.expiresAt > now + MAX_EXPIRY ||
-      typeof request.args?.text !== 'string' || Buffer.byteLength(request.args.text) > MAX_TEXT ||
-      Object.keys(request).length !== 5 || Object.keys(request.args).length !== 1) return;
+      !Object.hasOwn(request, 'args') || Object.keys(request).length !== 5) return;
+
+  if (request.op === 'echo' && (typeof request.args?.text !== 'string' ||
+      Buffer.byteLength(request.args.text) > MAX_TEXT || Object.keys(request.args).length !== 1)) return;
 
   return request;
 }
 
-function serveRequest(socket, peer) {
+async function serveGmailSearch(socket, { id, expiresAt, args }, searchGmail, connectionSignal) {
+  const envelope = { v: 1, id };
+  const fail = code => socket.end(`${JSON.stringify({ ...envelope, error: { code } })}\n`);
+  const query = typeof args?.query === 'string' ? args.query.trim() : '';
+  if (!query || Buffer.byteLength(query) > MAX_QUERY || Object.keys(args).length !== 1) {
+    fail('INVALID_QUERY');
+    return;
+  }
+  if (!searchGmail) {
+    fail('GMAIL_AUTH_REQUIRED');
+    return;
+  }
+
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, connectionSignal]);
+  const deadline = Math.min(Date.now() + REQUEST_TIMEOUT, expiresAt);
+  const timeout = setTimeout(() => {
+    controller.abort();
+    socket.destroy();
+  }, deadline - Date.now());
+  socket.once('close', () => controller.abort());
+  socket.once('data', () => socket.destroy());
+  try {
+    const { messages } = await searchGmail(query, signal);
+    if (signal.aborted || socket.destroyed || Date.now() >= deadline) return socket.destroy();
+    const result = {
+      messages: messages.slice(0, 5).map(({ date, subject, attachments }) => {
+        if (typeof date !== 'string' || new Date(date).toISOString() !== date ||
+            typeof subject !== 'string' || !Array.isArray(attachments)) throw new Error('Invalid Gmail metadata');
+        return { date, subject: subject.slice(0, 240), attachments: attachments.slice(0, 3).map(name => {
+          if (typeof name !== 'string') throw new Error('Invalid Gmail attachment metadata');
+          return name.slice(0, 80);
+        }) };
+      }),
+    };
+    const reply = `${JSON.stringify({ ...envelope, result })}\n`;
+    if (Buffer.byteLength(reply) >= MAX_REPLY) {
+      fail('GMAIL_UNAVAILABLE');
+      return;
+    }
+    socket.end(reply);
+  } catch (error) {
+    if (signal.aborted || socket.destroyed || Date.now() >= deadline) return socket.destroy();
+    const code = error?.code;
+    fail(['GMAIL_AUTH_REQUIRED', 'INVALID_QUERY'].includes(code) ? code : 'GMAIL_UNAVAILABLE');
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
+}
+
+function serveRequest(socket, peer, searchGmail, connectionSignal) {
   socket.on('error', () => socket.destroy());
   const certificate = socket.getPeerX509Certificate();
   if (!socket.authorized || socket.isSessionReused() || !certificate?.raw.equals(peer.raw)) {
@@ -74,12 +129,17 @@ function serveRequest(socket, peer) {
       return;
     }
 
+    if (request.op === 'gmail.search') {
+      void serveGmailSearch(socket, request, searchGmail, connectionSignal);
+      return;
+    }
+
     const { id, args: { text } } = request;
     socket.end(`${JSON.stringify({ v: 1, id, result: { text } })}\n`);
   });
 }
 
-function connect(url, token, server, signal, onStatus) {
+function connect(url, token, serveTransport, signal, onStatus) {
   return new Promise((resolve) => {
     const websocket = new WebSocket(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -88,9 +148,13 @@ function connect(url, token, server, signal, onStatus) {
       maxPayload: 64 * 1024,
       perMessageDeflate: false,
     });
+    const connection = new AbortController();
     let timer;
     let status = 0;
-    const stop = () => websocket.terminate();
+    const stop = () => {
+      connection.abort();
+      websocket.terminate();
+    };
     signal.addEventListener('abort', stop, { once: true });
     websocket.on('error', () => {}); // The close event also covers failed upgrades.
     websocket.once('unexpected-response', (_request, response) => {
@@ -99,6 +163,7 @@ function connect(url, token, server, signal, onStatus) {
       stop();
     });
     websocket.once('close', () => {
+      connection.abort();
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
       resolve(status);
@@ -113,15 +178,14 @@ function connect(url, token, server, signal, onStatus) {
       websocket.prependOnceListener('message', (_data, binary) => {
         if (!binary) return;
         timer = setTimeout(stop, REQUEST_TIMEOUT);
-        // Node's TLS server authenticates and wraps the supplied Duplex without a listener socket.
-        server.emit('connection', transport);
+        serveTransport(transport, connection.signal);
       });
       onStatus('waiting');
     });
   });
 }
 
-export async function runConnector({ url: target, token, key, cert, peer: ca, signal, retryUnauthorized = false, onStatus = () => {} }) {
+export async function runConnector({ url: target, token, key, cert, peer: ca, signal, searchGmail, retryUnauthorized = false, onStatus = () => {} }) {
   const url = relayUrl(target);
   if (token.length > 512 || token.trim() !== token || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
     throw new Error('RELAY_TOKEN must be a valid bearer token');
@@ -135,17 +199,21 @@ export async function runConnector({ url: target, token, key, cert, peer: ca, si
   };
   // The server's default context omits allowPartialTrustChain; select the pinned leaf context for Desktop's SNI.
   const context = createSecureContext({ ...options, allowPartialTrustChain: true });
-  const server = createServer({
-    ...options,
-    SNICallback: (_hostname, done) => done(null, context),
-    requestCert: true,
-    rejectUnauthorized: true,
-  }, (socket) => serveRequest(socket, peer));
-  server.on('tlsClientError', (_error, socket) => socket.destroy());
+  const serveTransport = (transport, connectionSignal) => {
+    const server = createServer({
+      ...options,
+      SNICallback: (_hostname, done) => done(null, context),
+      requestCert: true,
+      rejectUnauthorized: true,
+    }, (socket) => serveRequest(socket, peer, searchGmail, connectionSignal));
+    server.on('tlsClientError', (_error, socket) => socket.destroy());
+    // Node's TLS server authenticates and wraps the supplied Duplex without a listener socket.
+    server.emit('connection', transport);
+  };
 
   let retryMs = 500;
   while (!signal.aborted) {
-    const status = await connect(url, token, server, signal, onStatus);
+    const status = await connect(url, token, serveTransport, signal, onStatus);
     if (signal.aborted) break;
     onStatus('offline');
     const unauthorized = status === 401 || status === 403;

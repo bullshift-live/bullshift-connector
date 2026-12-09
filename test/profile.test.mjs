@@ -73,7 +73,7 @@ test('preserves the encrypted profile when decrypting or parsing fails', async (
   assert.deepEqual(await readFile(path), corrupted);
 });
 
-test('canonicalizes a single current desktop client certificate with its full fingerprint', async () => {
+test('canonicalizes a single current desktop client certificate with its full fingerprint', async (t) => {
   const { generate } = await import('selfsigned');
   const attributes = [{ name: 'commonName', value: 'localhost' }];
   const options = {
@@ -89,6 +89,17 @@ test('canonicalizes a single current desktop client certificate with its full fi
   const certificate = new X509Certificate(pair.cert);
   const fingerprint = certificate.fingerprint256;
   assert.equal(validatePeer(pair.cert, fingerprint.toLowerCase()), certificate.toString());
+  const storage = await profileStorage(t);
+  const identity = await loadProfile(storage);
+  const gmail = { clientId: 'test.apps.googleusercontent.com', refreshToken: 'test-private-refresh' };
+  await assert.rejects(saveProfile({ ...identity, gmail }, storage), /grant/);
+  const linked = { ...identity, token: 'br_test', peer: certificate.toString(), gmail };
+  await saveProfile(linked, storage);
+  assert.deepEqual((await loadProfile(storage)).gmail, gmail);
+  assert.equal((await readFile(join(storage.userData, 'connector-profile.bin'))).includes(gmail.refreshToken), false);
+  await saveProfile({ ...linked, gmail: undefined }, storage);
+  assert.equal((await loadProfile(storage)).gmail, undefined);
+
   assert.equal(validatePeer(pair.cert, fingerprint.replaceAll(':', '')), certificate.toString());
   assert.throws(() => validatePeer(pair.cert, '00'.repeat(32)), /fingerprint/i);
   assert.throws(() => validatePeer(pair.cert, fingerprint.slice(1)), /fingerprint/i);
