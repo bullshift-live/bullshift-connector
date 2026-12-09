@@ -1,6 +1,6 @@
 import { constants, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createServer } from 'node:tls';
+import { createSecureContext, createServer } from 'node:tls';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket, { createWebSocketStream } from 'ws';
 
@@ -15,8 +15,8 @@ function required(name) {
   return value;
 }
 
-function relayUrl() {
-  const url = new URL(required('RELAY_URL'));
+function relayUrl(value) {
+  const url = new URL(value);
   const loopback = ['127.0.0.1', '[::1]'].includes(url.hostname);
   if ((url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopback)) ||
       url.href !== `${url.origin}/connector`) {
@@ -79,7 +79,7 @@ function serveRequest(socket, peer) {
   });
 }
 
-function connect(url, token, server, signal) {
+function connect(url, token, server, signal, onStatus) {
   return new Promise((resolve) => {
     const websocket = new WebSocket(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -89,17 +89,22 @@ function connect(url, token, server, signal) {
       perMessageDeflate: false,
     });
     let timer;
+    let status = 0;
     const stop = () => websocket.terminate();
     signal.addEventListener('abort', stop, { once: true });
-    websocket.on('error', () => {
-      if (!signal.aborted) console.error('Connector relay connection failed');
+    websocket.on('error', () => {}); // The close event also covers failed upgrades.
+    websocket.once('unexpected-response', (_request, response) => {
+      status = response.statusCode;
+      response.destroy();
+      stop();
     });
     websocket.once('close', () => {
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
-      resolve();
+      resolve(status);
     });
     websocket.once('open', () => {
+      status = 101;
       const transport = createWebSocketStream(websocket);
       transport.on('error', stop);
       websocket.prependListener('message', (_data, binary) => {
@@ -111,42 +116,63 @@ function connect(url, token, server, signal) {
         // Node's TLS server authenticates and wraps the supplied Duplex without a listener socket.
         server.emit('connection', transport);
       });
-      console.log('Connector waiting for Desktop');
+      onStatus('waiting');
     });
   });
 }
 
-async function main() {
-  const url = relayUrl();
-  const token = required('RELAY_TOKEN');
+export async function runConnector({ url: target, token, key, cert, peer: ca, signal, retryUnauthorized = false, onStatus = () => {} }) {
+  const url = relayUrl(target);
   if (token.length > 512 || token.trim() !== token || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)) {
     throw new Error('RELAY_TOKEN must be a valid bearer token');
   }
-  const ca = readFileSync(required('PEER_CERT_FILE'));
   const peer = new X509Certificate(ca);
-  const server = createServer({
-    key: readFileSync(required('KEY_FILE')),
-    cert: readFileSync(required('CERT_FILE')),
-    ca,
+  const options = {
+    key, cert, ca,
     minVersion: 'TLSv1.3',
     maxVersion: 'TLSv1.3',
+    secureOptions: constants.SSL_OP_NO_TICKET,
+  };
+  // The server's default context omits allowPartialTrustChain; select the pinned leaf context for Desktop's SNI.
+  const context = createSecureContext({ ...options, allowPartialTrustChain: true });
+  const server = createServer({
+    ...options,
+    SNICallback: (_hostname, done) => done(null, context),
     requestCert: true,
     rejectUnauthorized: true,
-    secureOptions: constants.SSL_OP_NO_TICKET,
   }, (socket) => serveRequest(socket, peer));
   server.on('tlsClientError', (_error, socket) => socket.destroy());
 
+  let retryMs = 500;
+  while (!signal.aborted) {
+    const status = await connect(url, token, server, signal, onStatus);
+    if (signal.aborted) break;
+    onStatus('offline');
+    const unauthorized = status === 401 || status === 403;
+    if (unauthorized && !retryUnauthorized) {
+      throw Object.assign(new Error('Connector authorization expired or was revoked'), { code: 'RELAY_UNAUTHORIZED' });
+    }
+    if (unauthorized || status === 429) retryMs = 60_000;
+    else if (status === 101) retryMs = 250;
+    else retryMs = Math.min(retryMs * 2, 30_000);
+    try {
+      await delay(retryMs, undefined, { signal });
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
+  }
+}
+
+async function main() {
   const shutdown = new AbortController();
   process.once('SIGINT', () => shutdown.abort());
   process.once('SIGTERM', () => shutdown.abort());
-  while (!shutdown.signal.aborted) {
-    await connect(url, token, server, shutdown.signal);
-    try {
-      await delay(250, undefined, { signal: shutdown.signal });
-    } catch (error) {
-      if (error.name !== 'AbortError') throw error;
-    }
-  }
+  await runConnector({
+    url: required('RELAY_URL'), token: required('RELAY_TOKEN'),
+    key: readFileSync(required('KEY_FILE')), cert: readFileSync(required('CERT_FILE')),
+    peer: readFileSync(required('PEER_CERT_FILE')), signal: shutdown.signal, retryUnauthorized: true,
+    onStatus: status => console.log(status === 'waiting' ? 'Connector waiting for Desktop' : 'Connector relay disconnected'),
+  });
 }
 
 if (import.meta.main) {

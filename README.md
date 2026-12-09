@@ -1,8 +1,23 @@
 # Bullshift Connector
 
-This self-hosted service accepts a private echo request from a paired Bullshift Desktop installation. Gmail, phones and production account routing are planned separately. The prototype uses an isolated, single-user loopback relay for development.
+Bullshift Connector runs on a computer you control and accepts a private echo from a paired Bullshift Desktop. The connector opens an outbound connection to the account relay. Both applications verify their peer inside this connection.
 
-## Try it
+## Set up on the same computer
+
+The Linux preview requires the Bullshift test client with local connector approval enabled, the account relay backend, and a Desktop build with **Private echo** and **Pair on this computer**. A working OS keychain is required.
+
+1. Open the Bullshift Connector Debian package in the system installer, then launch **Bullshift Connector** from the applications menu.
+2. Select **Создать код**. Open **Интеграции → Локальный коннектор** in your signed-in Bullshift app and approve the eight-digit code.
+3. In the connector, select **Связать с Desktop на этом компьютере**. Open **View → Private echo… → Pair on this computer** in Desktop. Return to the connector to display the comparison code. Confirm in both windows after checking that all four groups match.
+4. Keep the connector open. For this preview, the Desktop echo test also needs its own desktop-role relay credential and relay URL. Account enrollment and key verification do not change your Gmail integration.
+
+The setup window saves the connector identity, credential and trusted Desktop certificate together, encrypted through the OS keychain. The local exchange uses two public certificates under the current OS user's application-data directory. Each application rechecks the selected peer before accepting the comparison. Computers on different hosts can use the manual certificate flow.
+
+## Development
+
+Run `npm ci` and `npm run setup` for the setup window. `npm run setup:linux` builds an AppImage and a Debian package under `release/`. The packaged app connects to `https://api.bullshift.live`. For local development, set `BULLSHIFT_CONNECTOR_TEST_ORIGIN` to an HTTP origin on 127.0.0.1 or [::1]. The unpackaged app uses a separate test profile for this origin.
+
+## Headless echo demo
 
 1. Install Node.js 24.2 or newer and OpenSSL, then run `npm ci`.
 2. Run `npm test` for the local encrypted round trip. Test certificates and tokens are generated for the run.

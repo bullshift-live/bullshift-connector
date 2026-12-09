@@ -1,0 +1,139 @@
+const setup = window.connectorSetup;
+const get = (id) => document.getElementById(id);
+const pairButton = get('pair');
+const status = get('status');
+const peerForm = get('peer');
+const pinButton = get('pin');
+const localStart = get('local-start');
+const localRead = get('local-read');
+const localConfirm = get('local-confirm');
+const localCancel = get('local-cancel');
+const message = get('message');
+const statusText = {
+  booting: 'Загрузка настроек…',
+  unpaired: 'Коннектор ещё не привязан к аккаунту.',
+  pairing: 'Ожидаем подтверждения в Bullshift.',
+  'saving-pair': 'Сохраняем привязку к аккаунту…',
+  pin: 'Аккаунт привязан. Подтвердите сертификат Desktop.',
+  connecting: 'Подключаемся к ретранслятору…',
+  waiting: 'Ретранслятор доступен. Ожидаем запрос из Bullshift Desktop.',
+  offline: 'Ретранслятор недоступен. Повторяем подключение…',
+  'transport-error': 'Не удалось запустить соединение с ретранслятором.',
+  'auth-expired': 'Срок действия привязки истёк или доступ был отозван. Привяжите коннектор и снова подтвердите связь с Desktop.',
+  'profile-error': 'Не удалось открыть локальные настройки. Разблокируйте системное хранилище ключей и перезапустите приложение.',
+};
+let state;
+let editing = false;
+
+function showMessage(text) {
+  message.textContent = text || '';
+  message.hidden = !text;
+}
+
+function render(next) {
+  if (state && next.revision < state.revision) return;
+  const phaseChanged = state?.phase !== next.phase;
+  const certificateChanged = state?.certificate !== next.certificate;
+  const messageChanged = state?.message !== next.message;
+  state = next;
+  const { phase, pairCode, pinned } = state;
+  if (phaseChanged && phase === 'auth-expired') {
+    editing = false;
+    peerForm.reset();
+    get('advanced').open = false;
+  }
+  const pairing = phase === 'pairing';
+  const canPair = phase === 'unpaired' || phase === 'auth-expired';
+  const trustAvailable = state.paired && !canPair && !pairing && phase !== 'saving-pair';
+  status.parentElement.dataset.phase = phase;
+  if (phaseChanged) status.textContent = statusText[phase];
+  get('retry').hidden = phase !== 'transport-error';
+  get('account').hidden = !(canPair || pairing || phase === 'saving-pair');
+  pairButton.hidden = !canPair;
+  pairButton.textContent = phase === 'auth-expired' ? 'Создать новый код' : 'Создать код';
+  get('cancel-pair').hidden = !pairing;
+  get('challenge').hidden = !pairCode;
+  get('pair-code').textContent = pairCode?.code || '';
+  get('expiry').textContent = pairCode ?
+    `Код действует до ${new Date(pairCode.expiresAt).toLocaleTimeString('ru-RU')}.` : '';
+  get('trust').hidden = !trustAvailable;
+  get('local-intro').hidden = Boolean(state.localStep);
+  localStart.hidden = Boolean(state.localStep);
+  localStart.textContent = pinned ? 'Повторить локальный обмен' : 'Связать с Desktop на этом компьютере';
+  get('local-flow').hidden = !state.localStep;
+  get('local-review').hidden = state.localStep !== 'review';
+  get('local-code').textContent = state.comparison || '';
+  localRead.hidden = state.localStep === 'review';
+  localConfirm.hidden = state.localStep !== 'review';
+  get('replace').hidden = !pinned || editing;
+  get('cancel-peer').hidden = !pinned;
+  peerForm.hidden = pinned && !editing;
+  if (certificateChanged) {
+    get('local-certificate').value = state.certificate || '';
+    get('local-fingerprint').value = state.fingerprint || '';
+  }
+  if (phaseChanged || messageChanged) showMessage(state.message);
+}
+
+async function perform(run) {
+  try {
+    return await run();
+  } catch {
+    showMessage('Не удалось выполнить действие. Повторите попытку.');
+  }
+}
+
+pairButton.addEventListener('click', async () => {
+  pairButton.disabled = true;
+  await perform(setup.pair);
+  pairButton.disabled = false;
+});
+get('cancel-pair').addEventListener('click', () => perform(setup.cancelPair));
+get('retry').addEventListener('click', () => perform(setup.retry));
+for (const [button, run, focus] of [
+  [localStart, setup.publishLocal, localRead],
+  [localRead, setup.readLocal, localConfirm],
+  [localConfirm, setup.confirmLocal, localStart],
+  [localCancel, setup.cancelLocal, localStart],
+]) {
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    await perform(run);
+    button.disabled = false;
+    if (!focus.hidden) focus.focus();
+  });
+}
+get('replace').addEventListener('click', () => {
+  editing = true;
+  render(state);
+  get('peer-certificate').focus();
+});
+get('cancel-peer').addEventListener('click', () => {
+  editing = false;
+  peerForm.reset();
+  render(state);
+  showMessage('');
+  get('replace').focus();
+});
+peerForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  pinButton.disabled = true;
+  get('cancel-peer').disabled = true;
+  const saved = await perform(() => setup.pin(get('peer-certificate').value, get('peer-fingerprint').value));
+  if (saved) {
+    editing = false;
+    peerForm.reset();
+    render(state);
+    get('replace').focus();
+  }
+  pinButton.disabled = false;
+  get('cancel-peer').disabled = false;
+});
+for (const button of document.querySelectorAll('[data-copy]')) {
+  button.addEventListener('click', async () => {
+    if (await perform(() => setup.copy(button.dataset.copy))) showMessage('Скопировано в буфер обмена.');
+  });
+}
+
+setup.onState(render);
+void perform(async () => render(await setup.state()));

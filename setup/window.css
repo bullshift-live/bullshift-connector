@@ -1,0 +1,73 @@
+:root {
+  color-scheme: light;
+  color: #172219;
+  background: #f5f6f1;
+  font: 15px/1.5 system-ui, sans-serif;
+}
+
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0 }
+main { max-width: 700px; margin: auto; padding: 32px clamp(20px, 6vw, 42px) }
+header { margin-bottom: 24px }
+h1 { margin: 0 0 4px; font-size: clamp(26px, 6vw, 35px); letter-spacing: -.042em; line-height: 1.15 }
+h2 { margin: 0 0 8px; font-size: 19px; line-height: 1.28 }
+p { margin: 0 0 16px; color: #435248 }
+header p { margin: 0 }
+
+.status {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 15px;
+  margin-bottom: 22px;
+  background: #e7eee5;
+  border-radius: 6px;
+}
+.status p { flex: 1; margin: 0; color: #213e2a }
+.status-mark { flex: 0 0 8px; height: 8px; margin-top: 7px; background: #727d73; border-radius: 50% }
+.status[data-phase="waiting"] .status-mark { background: #157546 }
+.status:is([data-phase="offline"], [data-phase="auth-expired"], [data-phase="profile-error"], [data-phase="transport-error"]) .status-mark { background: #a44c18 }
+.status button { margin: -4px 0 }
+
+section { padding: 20px; margin-bottom: 18px; border: 1px solid #d5dad3; border-radius: 7px; background: #fff }
+details { margin-bottom: 16px; padding: 12px; border: 1px solid #d5dad3; border-radius: 5px }
+summary { font-weight: 650; cursor: pointer }
+details[open] summary { margin-bottom: 12px }
+details button + label { margin-top: 12px }
+#advanced { margin: 16px 0 0 }
+#local-code { display: block; width: fit-content; margin-bottom: 12px; padding: 6px 9px; border-radius: 4px; background: #e7eee5; font-weight: 700 }
+form { padding-top: 16px; border-top: 1px solid #d5dad3 }
+label { display: block; margin-bottom: 4px; font-weight: 600 }
+.mono { font-family: ui-monospace, monospace; font-size: 13px }
+textarea, input {
+  display: block;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 8px;
+  border: 1px solid #9aa89d;
+  border-radius: 4px;
+  color: inherit;
+  background: #fff;
+  font: inherit;
+}
+textarea { resize: vertical }
+textarea[readonly] { background: #f5f6f1 }
+button {
+  padding: 8px 13px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: #fff;
+  background: #245c3e;
+  font: 650 14px/1.4 system-ui, sans-serif;
+  cursor: pointer;
+}
+button:hover { background: #194b31 }
+button.secondary { border-color: #b6c3b9; color: #244b34; background: transparent }
+button.secondary:hover { background: #e7eee5 }
+button:disabled { opacity: .65; cursor: default }
+:focus-visible { outline: 2px solid #28644a; outline-offset: 3px }
+.actions, .code-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px }
+.code-row output { font: 700 clamp(24px, 6vw, 31px) ui-monospace, monospace; letter-spacing: .11em }
+#expiry { margin-top: 8px }
+#message { padding: 10px 12px; border-inline-start: 3px solid #818e81; background: #e7eee5; color: #263d2d }

@@ -65,7 +65,9 @@ test('standalone relay and connector authenticate both peers and return only val
   const connectorToken = randomUUID();
   const desktopToken = randomUUID();
   const relay = await startRelay({host:'127.0.0.1', port:0, connectorToken, desktopToken});
-  const proc = spawn(process.execPath,['connector.mjs'],{env:{...process.env, RELAY_URL:relay.url + '/connector',
+  const electronRuntime = process.env.CONNECTOR_TEST_ELECTRON === '1';
+  const runtime = electronRuntime ? (await import('electron')).default : process.execPath;
+  const proc = spawn(runtime,['connector.mjs'],{env:{...process.env, ...(electronRuntime && {ELECTRON_RUN_AS_NODE:'1'}), RELAY_URL:relay.url + '/connector',
     RELAY_TOKEN:connectorToken, KEY_FILE:server.keyFile,CERT_FILE:server.certFile,PEER_CERT_FILE:desktop.certFile},stdio:'ignore'});
   const stopped = once(proc,'exit');
   t.after(async () => { proc.kill(); await stopped; await relay.close(); });

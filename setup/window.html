@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Bullshift Connector</title>
+  <link rel="stylesheet" href="window.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Bullshift Connector</h1>
+      <p>Подключение этого компьютера к Bullshift Desktop</p>
+    </header>
+
+    <div class="status">
+      <span class="status-mark" aria-hidden="true"></span>
+      <p id="status" role="status">Загрузка настроек…</p>
+      <button id="retry" class="secondary" type="button" hidden>Повторить подключение</button>
+    </div>
+
+    <section id="account" hidden>
+      <h2>Привязка к аккаунту</h2>
+      <p>В Bullshift откройте «Интеграции» → «Локальный коннектор» и введите код.</p>
+      <button id="pair" type="button">Создать код</button>
+      <div id="challenge" hidden>
+        <div class="code-row">
+          <output id="pair-code" aria-label="Код привязки"></output>
+          <button type="button" class="secondary" data-copy="code">Копировать код</button>
+        </div>
+        <p id="expiry"></p>
+      </div>
+      <button id="cancel-pair" class="secondary" type="button" hidden>Отменить привязку</button>
+    </section>
+
+    <section id="trust" hidden>
+      <h2>Связь с Bullshift Desktop</h2>
+      <p id="local-intro">На этом компьютере можно обменяться сертификатами через оба приложения.</p>
+      <button id="local-start" type="button">Связать с Desktop на этом компьютере</button>
+      <div id="local-flow" hidden>
+        <p>В Bullshift Desktop откройте <strong>View → Private echo…</strong> и нажмите <strong>Pair on this computer</strong>. Затем прочитайте сертификат здесь.</p>
+        <div id="local-review" hidden>
+          <p>Сравните этот код с кодом в Bullshift Desktop. Если все символы совпадают, подтвердите код в обоих приложениях.</p>
+          <output id="local-code" class="mono" aria-label="Код сравнения"></output>
+        </div>
+        <div class="actions">
+          <button id="local-read" type="button">Прочитать сертификат Desktop</button>
+          <button id="local-confirm" type="button" hidden>Коды совпадают</button>
+          <button id="local-cancel" class="secondary" type="button">Отменить</button>
+        </div>
+      </div>
+      <details id="advanced">
+        <summary>Ручной обмен сертификатами</summary>
+        <p>В окне <strong>Private echo</strong> вставьте публичный сертификат коннектора и полный SHA‑256 после сверки отпечатка по отдельному доверенному каналу.</p>
+        <details>
+          <summary>Публичный сертификат коннектора</summary>
+          <label for="local-certificate">Сертификат коннектора (PEM)</label>
+          <textarea id="local-certificate" class="mono" rows="3" readonly spellcheck="false"></textarea>
+          <button type="button" class="secondary" data-copy="certificate">Копировать сертификат</button>
+          <label for="local-fingerprint">Отпечаток коннектора SHA‑256</label>
+          <textarea id="local-fingerprint" class="mono" rows="2" readonly spellcheck="false"></textarea>
+          <button type="button" class="secondary" data-copy="fingerprint">Копировать отпечаток</button>
+        </details>
+
+        <button id="replace" type="button" class="secondary" hidden>Заменить сертификат Desktop</button>
+        <form id="peer" autocomplete="off" hidden>
+          <p>Скопируйте публичный сертификат Desktop из поля <strong>Device certificate (PEM)</strong>. Сверьте полный отпечаток из <strong>Device SHA‑256 fingerprint</strong> по отдельному доверенному каналу и введите его ниже.</p>
+          <label for="peer-certificate">Публичный сертификат Desktop (PEM)</label>
+          <textarea id="peer-certificate" class="mono" rows="3" maxlength="8192" required spellcheck="false"></textarea>
+          <label for="peer-fingerprint">Проверенный SHA‑256 сертификата Desktop</label>
+          <input id="peer-fingerprint" class="mono" type="text" maxlength="100" required spellcheck="false">
+          <div class="actions">
+            <button id="pin" type="submit">Сохранить сертификат Desktop</button>
+            <button id="cancel-peer" type="button" class="secondary" hidden>Отменить</button>
+          </div>
+        </form>
+      </details>
+    </section>
+
+    <p id="message" role="status" hidden></p>
+  </main>
+</body>
+</html>
