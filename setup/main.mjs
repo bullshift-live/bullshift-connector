@@ -246,7 +246,7 @@ async function initialize() {
   handle('copy', (item) => {
     const value = item === 'certificate' ? state.certificate :
       item === 'fingerprint' ? state.fingerprint :
-      item === 'code' ? state.pairCode?.code : undefined;
+      item === 'code' && Date.parse(state.pairCode?.expiresAt) > Date.now() ? state.pairCode.code : undefined;
     if (!value) return false;
     clipboard.writeText(value);
     return true;

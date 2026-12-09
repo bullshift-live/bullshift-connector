@@ -24,6 +24,26 @@ const statusText = {
 };
 let state;
 let editing = false;
+let expiryTimer;
+
+function showCountdown(pairCode) {
+  clearTimeout(expiryTimer);
+  const label = get('expiry');
+  if (!pairCode) {
+    label.textContent = '';
+    return;
+  }
+  const remaining = Date.parse(pairCode.expiresAt) - Date.now();
+  if (remaining <= 0) {
+    label.textContent = 'Срок действия кода истёк.';
+    get('pair-code').textContent = '';
+    return;
+  }
+  const seconds = Math.ceil(remaining / 1000);
+  const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  label.textContent = 'Код действует ещё ' + time;
+  expiryTimer = setTimeout(() => showCountdown(pairCode), remaining - (seconds - 1) * 1000);
+}
 
 function showMessage(text) {
   message.textContent = text || '';
@@ -54,8 +74,7 @@ function render(next) {
   get('cancel-pair').hidden = !pairing;
   get('challenge').hidden = !pairCode;
   get('pair-code').textContent = pairCode?.code || '';
-  get('expiry').textContent = pairCode ?
-    `Код действует до ${new Date(pairCode.expiresAt).toLocaleTimeString('ru-RU')}.` : '';
+  showCountdown(pairCode);
   get('trust').hidden = !trustAvailable;
   get('local-intro').hidden = Boolean(state.localStep);
   localStart.hidden = Boolean(state.localStep);
