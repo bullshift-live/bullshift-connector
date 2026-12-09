@@ -1,0 +1,18 @@
+{
+  "name": "bullshift-connector",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.2.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "relay": "node demo/relay.mjs",
+    "start": "node connector.mjs"
+  },
+  "dependencies": {
+    "ws": "8.23.1"
+  }
+}
