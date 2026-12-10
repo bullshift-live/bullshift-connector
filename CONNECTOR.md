@@ -18,7 +18,7 @@ From the repository root on the Connector host, generate its self-signed certifi
    -keyout connector-certs/connector.key.pem -out connector-certs/connector.cert.pem)
 ```
 
-Open **Private echo** in Bullshift Desktop. Save the contents of **Device certificate (PEM)** as `connector-certs/desktop.cert.pem` on the Connector host. Compare its SHA-256 fingerprint with the **Device SHA-256 fingerprint** shown in Desktop over a trusted channel before starting the Connector.
+Open **View → Local connector** and expand the manual relay settings in Bullshift Desktop. Save the contents of **Device certificate (PEM)** as `connector-certs/desktop.cert.pem` on the Connector host. Compare its SHA-256 fingerprint with the **Device SHA-256 fingerprint** shown in Desktop over a trusted channel before starting the Connector.
 
 ```sh
 openssl x509 -in connector-certs/connector.cert.pem -noout -sha256 -fingerprint

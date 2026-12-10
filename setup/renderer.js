@@ -76,6 +76,16 @@ function render(next) {
   get('pair-code').textContent = pairCode?.code || '';
   showCountdown(pairCode);
   get('trust').hidden = !trustAvailable;
+  get('gmail').hidden = !(trustAvailable && pinned) && !state.gmailConnected;
+  get('gmail-status').textContent = state.gmailBusy ? 'Выполняется запрос к Google…' :
+    !state.gmailConfigured ? 'В этой сборке не настроено приложение Google для приватного поиска.' :
+    state.gmailReconnect ? 'Чтобы продолжить поиск, снова разрешите доступ в Google.' :
+    state.gmailConnected ? 'Gmail подключён. Можно искать письма в связанном Desktop.' :
+    'Разрешите коннектору читать Gmail. Desktop получит даты, темы писем и имена вложений.';
+  get('gmail-connect').hidden = !state.gmailConfigured || !trustAvailable || !pinned ||
+    state.gmailBusy || (state.gmailConnected && !state.gmailReconnect);
+  get('gmail-cancel').hidden = !state.gmailBusy || !state.gmailAuthorizing;
+  get('gmail-disconnect').hidden = !state.gmailConnected || state.gmailBusy;
   get('local-intro').hidden = Boolean(state.localStep);
   localStart.hidden = Boolean(state.localStep);
   localStart.textContent = pinned ? 'Повторить локальный обмен' : 'Связать с Desktop на этом компьютере';
@@ -108,6 +118,9 @@ pairButton.addEventListener('click', async () => {
   pairButton.disabled = false;
 });
 get('cancel-pair').addEventListener('click', () => perform(setup.cancelPair));
+get('gmail-connect').addEventListener('click', () => perform(setup.connectGmail));
+get('gmail-cancel').addEventListener('click', () => perform(setup.cancelGmail));
+get('gmail-disconnect').addEventListener('click', () => perform(setup.disconnectGmail));
 get('retry').addEventListener('click', () => perform(setup.retry));
 for (const [button, run, focus] of [
   [localStart, setup.publishLocal, localRead],

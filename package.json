@@ -32,9 +32,11 @@
     "directories": {
       "output": "release"
     },
+    "afterPack": "./scripts/package-gmail-client.cjs",
     "files": [
-      "setup/**/*",
+      "setup/*.{js,mjs,cjs,html,css}",
       "connector.mjs",
+      "gmail-search.mjs",
       "LICENSE"
     ],
     "linux": {

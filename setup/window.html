@@ -40,7 +40,7 @@
       <p id="local-intro">На этом компьютере можно обменяться сертификатами через оба приложения.</p>
       <button id="local-start" type="button">Связать с Desktop на этом компьютере</button>
       <div id="local-flow" hidden>
-        <p>В Bullshift Desktop откройте <strong>View → Private echo…</strong> и нажмите <strong>Pair on this computer</strong>. Затем прочитайте сертификат здесь.</p>
+        <p>В Bullshift Desktop откройте «Интеграции» → «Локальный коннектор» и начните привязку на этом компьютере. Затем вернитесь сюда и нажмите «Прочитать сертификат Desktop».</p>
         <div id="local-review" hidden>
           <p>Сравните этот код с кодом в Bullshift Desktop. Если все символы совпадают, подтвердите код в обоих приложениях.</p>
           <output id="local-code" class="mono" aria-label="Код сравнения"></output>
@@ -53,7 +53,7 @@
       </div>
       <details id="advanced">
         <summary>Ручной обмен сертификатами</summary>
-        <p>В окне <strong>Private echo</strong> вставьте публичный сертификат коннектора и полный SHA‑256 после сверки отпечатка по отдельному доверенному каналу.</p>
+        <p>В ручных настройках локального коннектора в Bullshift Desktop вставьте публичный сертификат коннектора и полный SHA‑256 после сверки отпечатка по отдельному доверенному каналу.</p>
         <details>
           <summary>Публичный сертификат коннектора</summary>
           <label for="local-certificate">Сертификат коннектора (PEM)</label>
@@ -77,6 +77,14 @@
           </div>
         </form>
       </details>
+    </section>
+
+    <section id="gmail" hidden>
+      <h2>Приватный поиск Gmail</h2>
+      <p id="gmail-status"></p>
+      <button id="gmail-connect" type="button">Подключить Gmail через Google</button>
+      <button id="gmail-cancel" class="secondary" type="button" hidden>Отменить вход</button>
+      <button id="gmail-disconnect" class="secondary" type="button" hidden>Отключить Gmail от коннектора</button>
     </section>
 
     <p id="message" role="status" hidden></p>
