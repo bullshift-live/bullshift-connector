@@ -1,3 +1,5 @@
 *
 !init
 !Dockerfile
+!bridge.mjs
+!egress.nft

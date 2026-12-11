@@ -1,7 +1,7 @@
 #!/bin/sh
 # PID 1 uses the private serial console for lifecycle messages.
 set -eu
-export PATH=/usr/libexec/postgresql17:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+export PATH=/usr/local/bin:/usr/libexec/postgresql17:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 export PGDATA=/data/postgres PGHOST=/run/postgresql
 mount -t devtmpfs devtmpfs /dev
 exec </dev/ttyS0 >/dev/ttyS0 2>&1
@@ -14,6 +14,16 @@ mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 shutdown_guest() {
     trap - EXIT
     set +e
+    if [ -n "${service_pid:-}" ]; then
+        kill "$service_pid"
+        # A blocking virtio read may outlive Node's signal handler.
+        for i in $(seq 1 50); do
+            kill -0 "$service_pid" 2>/dev/null || break
+            sleep .1
+        done
+        kill -KILL "$service_pid" 2>/dev/null
+        wait "$service_pid"
+    fi
     if [ -f "$PGDATA/postmaster.pid" ]; then
         su-exec postgres pg_ctl -w -m fast stop
     fi
@@ -23,6 +33,16 @@ shutdown_guest() {
     poweroff -f
 }
 trap shutdown_guest EXIT
+trap 'exit 1' TERM
+modprobe virtio_net
+[ -d /sys/class/virtio-ports ] || modprobe virtio_console
+nft -f /etc/bullshift/egress.nft
+ip link set lo up
+ip link set eth0 up
+# The matching Desktop QEMU user network uses its fixed default subnet.
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+echo 'nameserver 10.0.2.3' > /etc/resolv.conf
 modprobe virtio_blk
 modprobe ext4
 for i in $(seq 1 50); do
@@ -48,7 +68,37 @@ if [ -z "$(su-exec postgres psql -XAt -d postgres -v ON_ERROR_STOP=1 -c "SELECT 
 fi
 su-exec postgres psql -Xq -d bullshift -v ON_ERROR_STOP=1 -f /etc/bullshift/schema.sql
 su-exec postgres psql -XAt -d bullshift -v ON_ERROR_STOP=1 -c "SELECT '[1,2]'::vector <-> '[1,2]'::vector"
-echo BULLSHIFT_DB_READY
-while IFS= read -r command; do
-    [ "$command" != BULLSHIFT_SHUTDOWN ] || break
+su-exec postgres psql -X -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+SELECT 'CREATE ROLE bullshift LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='bullshift') \gexec
+SQL
+su-exec postgres psql -X -d bullshift -v ON_ERROR_STOP=1 <<'SQL'
+GRANT CREATE ON DATABASE bullshift TO bullshift;
+GRANT CREATE ON SCHEMA public TO bullshift;
+GRANT USAGE ON SCHEMA local_knowledge TO bullshift;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA local_knowledge TO bullshift;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA local_knowledge TO bullshift;
+SQL
+mkdir -p -m 700 /data/integrations
+chown bullshift /data/integrations
+export DATABASE_URL="postgresql://bullshift@localhost/bullshift?host=/run/postgresql"
+cd /app
+su-exec bullshift node node_modules/prisma/build/index.js migrate deploy >/dev/null
+for entry in /sys/class/virtio-ports/*; do
+    if [ "$(cat "$entry/name")" = bullshift.integrations ]; then
+        port=/dev/${entry##*/}
+        break
+    fi
 done
+test -c "${port:?Missing integration transport}"
+chown bullshift "$port"
+chmod 600 "$port"
+# PID 1 shuts down on a lost transport as well as an explicit Desktop command.
+(
+    while IFS= read -r command; do
+        [ "$command" != BULLSHIFT_SHUTDOWN ] || break
+    done < /dev/ttyS0
+    kill -TERM 1
+) &
+su-exec bullshift node /etc/bullshift/bridge.mjs "$port" &
+service_pid=$!
+wait "$service_pid"

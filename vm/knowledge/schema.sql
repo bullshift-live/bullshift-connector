@@ -49,4 +49,13 @@ LANGUAGE sql STABLE AS $$
   ORDER BY (lexical > 0) DESC, lexical DESC, distance ASC NULLS LAST, r.source_id, r.document_id, r.ordinal
   LIMIT 3
 $$;
+CREATE TABLE IF NOT EXISTS local_knowledge.hint (
+  account_id uuid NOT NULL,
+  meeting_id uuid NOT NULL,
+  id uuid NOT NULL,
+  body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 700),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, meeting_id, id)
+);
+CREATE INDEX IF NOT EXISTS hint_history ON local_knowledge.hint(account_id, meeting_id, created_at DESC);
 COMMIT;
