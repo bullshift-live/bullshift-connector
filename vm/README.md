@@ -1,6 +1,6 @@
 # Linux guest for Bullshift Desktop
 
-Bullshift Desktop runs the private integrations in an x86-64 Linux guest with two virtual CPUs and 2 GiB of RAM. PostgreSQL 17 and pgvector use a separate ext4 disk in the Desktop profile. Rebuilding the guest preserves that disk. Its protection at rest depends on host disk encryption.
+Bullshift Desktop runs the private integrations in an x86-64 Linux guest with two virtual CPUs and a 768 MiB guest RAM limit. PostgreSQL 17 and pgvector use a separate ext4 disk in the Desktop profile. The read-only system disk is SquashFS. The small initramfs mounts it before starting PostgreSQL and the integration service. Rebuilding the guest preserves the separate data disk. Its protection at rest depends on host disk encryption.
 
 ## Build and run
 
@@ -11,9 +11,24 @@ BULLSHIFT_VM_BACKEND_DIR=/absolute/path/to/backend-worktree vm/guest/build.sh
 python3 vm/guest/smoke.py
 ```
 
-The build produces `vmlinuz`, `initramfs.gz` and `SHA256SUMS` in `vm/guest/dist`. The smoke test needs QEMU for x86-64, Python 3 and `mkfs.ext4`. It boots a disposable disk twice, checks the integration routes, verifies that two accounts have separate hint histories and checks configuration persistence across reboot.
+The build produces `vmlinuz`, `initramfs.gz`, `rootfs.squashfs` and `SHA256SUMS` in `vm/guest/dist`. The smoke test needs QEMU for x86-64, Python 3 and `mkfs.ext4`. It boots a disposable disk twice, checks the integration routes, verifies that two accounts have separate hint histories and checks configuration persistence across reboot.
 
-In the matching Desktop checkout, set `BULLSHIFT_VM_IMAGE_DIR=/absolute/path/to/vm/guest/dist` when running `pnpm desktop:pack:local-vm`. Checksums detect corruption against the bundled manifest. Distribute the image through a trusted release channel.
+In the Desktop checkout, set `BULLSHIFT_VM_IMAGE_DIR` to that output directory. Set `BULLSHIFT_VM_RELEASE_BASE_URL` to the HTTPS release location when packaging an on-demand installation, or use the Desktop packer’s offline option to bundle the files. Desktop uses hashes and sizes from the application package to validate a download before starting the VM.
+
+## Image measurements
+
+Run `python3 vm/guest/smoke.py --benchmark --accel kvm /path/to/image` with QEMU, GNU cpio, gzip and squashfs-tools installed. The benchmark boots a disposable disk, waits five minutes after readiness, then inserts 10,000 synthetic passages and runs local SQL searches. The benchmark adds its fixture to a temporary copy of the initramfs.
+
+One local run of each image on the same x86-64 Linux laptop yielded the following measurements. RSS covers the QEMU process. Download size covers the guest artifacts only.
+
+| Metric | Full initramfs | Compact SquashFS |
+| --- | ---: | ---: |
+| Guest artifacts | 249.1 MiB | 109.0 MiB |
+| Host RSS after five minutes idle | 1,460.6 MiB | 580.0 MiB |
+| Peak host RSS through the indexed insert and searches | 1,461.6 MiB | 581.1 MiB |
+| Local SQL search p95 | 2.04 ms | 2.09 ms |
+
+The compact image reached readiness in 12.0 seconds on a fresh disk. The host resource monitor paused the baseline during startup, so the two cold-boot times are not comparable. These are synthetic local retrieval measurements; provider sync and AI inference require separate measurements.
 
 ## Accounts and connectivity
 

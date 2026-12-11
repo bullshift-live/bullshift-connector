@@ -3,11 +3,12 @@
 set -eu
 export PATH=/usr/local/bin:/usr/libexec/postgresql17:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 export PGDATA=/data/postgres PGHOST=/run/postgresql
-mount -t devtmpfs devtmpfs /dev
 exec </dev/ttyS0 >/dev/ttyS0 2>&1
 stty -echo
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=1777,size=96m tmpfs /tmp
+mount -t tmpfs -o mode=755,size=16m tmpfs /run
+mkdir -p /run/postgresql
+chown postgres:postgres /run/postgresql
 mkdir -p /dev/shm
 mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 
@@ -34,6 +35,7 @@ shutdown_guest() {
 }
 trap shutdown_guest EXIT
 trap 'exit 1' TERM
+modprobe virtio_balloon
 modprobe virtio_net
 [ -d /sys/class/virtio-ports ] || modprobe virtio_console
 nft -f /etc/bullshift/egress.nft
@@ -42,7 +44,6 @@ ip link set eth0 up
 # The matching Desktop QEMU user network uses its fixed default subnet.
 ip addr add 10.0.2.15/24 dev eth0
 ip route add default via 10.0.2.2
-echo 'nameserver 10.0.2.3' > /etc/resolv.conf
 modprobe virtio_blk
 modprobe ext4
 for i in $(seq 1 50); do
