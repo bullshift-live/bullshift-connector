@@ -17,6 +17,10 @@ To test an upgrade, add `--previous-image /path/to/previous/image` to the smoke 
 
 In the Desktop checkout, set `BULLSHIFT_VM_IMAGE_DIR` to that output directory. Set `BULLSHIFT_VM_RELEASE_BASE_URL` to the HTTPS release location when packaging an on-demand installation, or use the Desktop packer’s offline option to bundle the files. Desktop uses hashes and sizes from the application package to validate a download before starting the VM.
 
+## Database upgrades
+
+The guest applies versioned SQL from `vm/service/prisma` in a single transaction before the integration API starts. On a new disk it creates the local service tables. On a disk from the preceding integration guest it checks the previous migration history and adopts the existing tables in place. The archive, search index and provider credentials stay on the data disk. Existing installations keep their encryption keys in `/data/integrations/settings.json`.
+
 ## Image measurements
 
 Run `python3 vm/guest/smoke.py --benchmark --accel kvm /path/to/image` with QEMU, GNU cpio, gzip and squashfs-tools installed. The benchmark boots a disposable disk, waits five minutes after readiness, then inserts 10,000 synthetic passages and runs local SQL searches. The benchmark adds its fixture to a temporary copy of the initramfs.
