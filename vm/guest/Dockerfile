@@ -12,16 +12,16 @@ RUN version=$(ls /lib/modules) && modprobe -S "$version" --show-depends virtio_b
       mkdir -p "/boot-files$(dirname "$module")" && cp "$module" "/boot-files$module" || exit 1; \
     done && depmod -b /boot-files "$version"
 
-FROM node:24-alpine3.22 AS backend-dependencies
+FROM node:24-alpine3.22 AS service-dependencies
 RUN apk add --no-cache openssl
 WORKDIR /app
-COPY --from=backend package.json package-lock.json ./
+COPY --from=service package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
-FROM backend-dependencies AS backend-build
-COPY --from=backend tsconfig.json ./
-COPY --from=backend prisma ./prisma
-COPY --from=backend src ./src
+FROM service-dependencies AS service-build
+COPY --from=service tsconfig.json ./
+COPY --from=service prisma ./prisma
+COPY --from=service src ./src
 RUN npm run build && test -f dist/vm-main.js
 
 COPY runtime.cjs /tmp/runtime.cjs
@@ -32,9 +32,9 @@ RUN apk add --no-cache postgresql17 postgresql17-client postgresql-pgvector su-e
     mkdir -p /data /dev/shm /run/postgresql && chown postgres:postgres /run/postgresql
 COPY --from=kernel /boot-files/lib /lib
 RUN adduser -S -D -H bullshift
-COPY --from=backend-build /usr/local/bin/node /usr/local/bin/node
-COPY --from=backend-build /runtime/ /app/
-COPY --from=backend scripts/extract-knowledge.py /app/scripts/extract-knowledge.py
+COPY --from=service-build /usr/local/bin/node /usr/local/bin/node
+COPY --from=service-build /runtime/ /app/
+COPY --from=service scripts/extract-knowledge.py /app/scripts/extract-knowledge.py
 COPY init /init
 COPY bridge.mjs egress.nft /etc/bullshift/
 COPY --from=knowledge schema.sql /etc/bullshift/schema.sql
