@@ -17,6 +17,8 @@ To test an upgrade, add `--previous-image /path/to/previous/image` to the smoke 
 
 In the Desktop checkout, set `BULLSHIFT_VM_IMAGE_DIR` to that output directory. Set `BULLSHIFT_VM_RELEASE_BASE_URL` to the HTTPS release location when packaging an on-demand installation, or use the Desktop packer’s offline option to bundle the files. Desktop uses hashes and sizes from the application package to validate a download before starting the VM.
 
+For a private meeting hint, Desktop searches this guest and sends the question and up to three selected excerpts to the cloud generation endpoint. The cloud passes that input to the model. Desktop saves the returned hint in the guest archive. When the computer is off, the local index is unavailable.
+
 ## Database upgrades
 
 The guest applies versioned SQL from `vm/service/prisma` in a single transaction before the integration API starts. On a new disk it creates the local service tables. On a disk from the preceding integration guest it checks the previous migration history and adopts the existing tables in place. The archive, search index and provider credentials stay on the data disk. Existing installations keep their encryption keys in `/data/integrations/settings.json`.
@@ -47,7 +49,7 @@ Enable the local VM in Desktop Settings. Import a Google **Desktop app** OAuth c
 | Telegram | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Uses MTProto login |
 | GBrain | Selected MCP endpoint and its registration settings | `http://127.0.0.1:47835/api/integrations/mcp/oauth/callback` |
 
-Application registration settings belong to the Desktop profile. The guest generates encryption keys on first boot and stores them with these settings on its private disk. The backend scopes user grants and synchronized data to the signed-in workspace account. PostgreSQL accepts local peer-authenticated Unix socket connections. The integration API listens on guest loopback and checks a per-boot bridge credential. Electron sends bounded requests over a dedicated virtio serial port.
+Application registration settings belong to the Desktop profile. The guest generates encryption keys on first boot and stores them with these settings on its private disk. The guest service scopes user grants and synchronized data to the signed-in workspace account. PostgreSQL accepts local peer-authenticated Unix socket connections. The integration API listens on guest loopback and checks a per-boot bridge credential. Electron sends bounded requests over a dedicated virtio serial port.
 
 QEMU user networking provides outbound connectivity. The guest firewall accepts replies to established connections, permits DNS through QEMU's resolver, and permits TCP to public IPv4 destinations on ports 80, 443 and 5222. It blocks other outbound traffic and unsolicited inbound network connections. OAuth uses a temporary listener bound to host loopback on port 47835. The host exposes no guest network ports or shared directories.
 
@@ -61,4 +63,4 @@ psql -v ON_ERROR_STOP=1 -f vm/knowledge/search-test.sql
 psql -v ON_ERROR_STOP=1 -f vm/knowledge/search-bench.sql
 ```
 
-These SQL fixtures check lexical and optional vector retrieval against synthetic records in rolled-back transactions. Timing measures the warm local SQL path on 10,000 passages. The Desktop integration routes use the backend's provider grants and locally synchronized records, and fetch selected GBrain page text live.
+These SQL fixtures check lexical and optional vector retrieval against synthetic records in rolled-back transactions. Timing measures the warm local SQL path on 10,000 passages. The Desktop integration routes use the guest’s provider grants and locally synchronized records, and fetch selected GBrain page text live.
