@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+mount -t devtmpfs devtmpfs /dev
+exec </dev/ttyS0 >/dev/ttyS0 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+modprobe virtio_blk
+modprobe squashfs
+for i in $(seq 1 50); do
+    [ ! -b /dev/vdb ] || break
+    sleep .1
+done
+mount -t squashfs -o ro /dev/vdb /newroot
+for dir in sys proc dev; do mount -o move "/$dir" "/newroot/$dir"; done
+exec switch_root /newroot /init

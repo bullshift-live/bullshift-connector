@@ -1,0 +1,16 @@
+services:
+  connector:
+    build: .
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      RELAY_URL: ${RELAY_URL:?set connector relay URL}
+      RELAY_TOKEN: ${RELAY_TOKEN:?set connector role token}
+      KEY_FILE: /certs/connector.key.pem
+      CERT_FILE: /certs/connector.cert.pem
+      PEER_CERT_FILE: /certs/desktop.cert.pem
+    volumes:
+      - ${CONNECTOR_CERT_DIR:?set certificate directory}:/certs:ro
