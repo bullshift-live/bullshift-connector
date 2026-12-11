@@ -1,0 +1,54 @@
+#!/bin/sh
+# PID 1 uses the private serial console for lifecycle messages.
+set -eu
+export PATH=/usr/libexec/postgresql17:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+export PGDATA=/data/postgres PGHOST=/run/postgresql
+mount -t devtmpfs devtmpfs /dev
+exec </dev/ttyS0 >/dev/ttyS0 2>&1
+stty -echo
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/shm
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+
+shutdown_guest() {
+    trap - EXIT
+    set +e
+    if [ -f "$PGDATA/postmaster.pid" ]; then
+        su-exec postgres pg_ctl -w -m fast stop
+    fi
+    cd /
+    sync
+    umount /data
+    poweroff -f
+}
+trap shutdown_guest EXIT
+modprobe virtio_blk
+modprobe ext4
+for i in $(seq 1 50); do
+    [ ! -b /dev/vda ] || break
+    sleep .1
+done
+[ "$(blkid -s LABEL -o value /dev/vda)" = BULLSHIFT_DATA ]
+mount -t ext4 -o nodev,nosuid,noexec /dev/vda /data
+if [ ! -f "$PGDATA/PG_VERSION" ]; then
+    # A previous partial initialization or unknown contents require recovery.
+    if [ -n "$(find /data -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)" ]; then
+        echo 'Refusing to initialize a nonempty data disk'
+        exit 1
+    fi
+    mkdir -m 700 "$PGDATA"
+    chown postgres:postgres "$PGDATA"
+    su-exec postgres initdb --encoding=UTF8 --locale=C --auth-local=peer --auth-host=reject
+fi
+cd /tmp
+su-exec postgres pg_ctl -w -o "-c listen_addresses='' -c unix_socket_directories=$PGHOST" start
+if [ -z "$(su-exec postgres psql -XAt -d postgres -v ON_ERROR_STOP=1 -c "SELECT 1 FROM pg_database WHERE datname='bullshift'")" ]; then
+    su-exec postgres createdb bullshift
+fi
+su-exec postgres psql -Xq -d bullshift -v ON_ERROR_STOP=1 -f /etc/bullshift/schema.sql
+su-exec postgres psql -XAt -d bullshift -v ON_ERROR_STOP=1 -c "SELECT '[1,2]'::vector <-> '[1,2]'::vector"
+echo BULLSHIFT_DB_READY
+while IFS= read -r command; do
+    [ "$command" != BULLSHIFT_SHUTDOWN ] || break
+done
