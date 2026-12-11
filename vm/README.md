@@ -1,14 +1,53 @@
 # Linux guest for Bullshift Desktop
 
-The x86-64 prototype boots a Linux kernel and initramfs under QEMU. PostgreSQL 17 and pgvector run inside the guest. The release guest has no network interface, host directory mount, database TCP listener or interactive console. Its serial interface reports database readiness and accepts a shutdown command. PostgreSQL uses a separate ext4 disk so rebuilding the guest does not replace the database. The data disk currently relies on host disk encryption for encryption at rest.
+Bullshift Desktop runs the private integrations in an x86-64 Linux guest with two virtual CPUs and a 768 MiB guest RAM limit. PostgreSQL 17 and pgvector use a separate ext4 disk in the Desktop profile. The read-only system disk is SquashFS. The small initramfs mounts it before starting PostgreSQL and the integration service. Rebuilding the guest preserves the separate data disk. Its protection at rest depends on host disk encryption.
 
 ## Build and run
 
-Run `vm/guest/build.sh` from this checkout with Docker Buildx. The output directory `vm/guest/dist` contains the kernel, initramfs and SHA-256 manifest. The matching Desktop prototype packages these assets using `BULLSHIFT_VM_IMAGE_DIR=/absolute/path/to/vm/guest/dist pnpm desktop:pack:local-vm`. The user then enables the VM in Desktop Settings. Checksums check the contents against the bundled manifest. Distribution of a production image still requires a trusted release channel.
+Use Docker Buildx with a matching backend checkout containing `src/vm-main.ts`. If the connector and backend are sibling directories named `bullshift-connector` and `backend`, run `vm/guest/build.sh`. With a separate backend worktree, set the path explicitly.
+
+```sh
+BULLSHIFT_VM_BACKEND_DIR=/absolute/path/to/backend-worktree vm/guest/build.sh
+python3 vm/guest/smoke.py
+```
+
+The build produces `vmlinuz`, `initramfs.gz`, `rootfs.squashfs` and `SHA256SUMS` in `vm/guest/dist`. The smoke test needs QEMU for x86-64, Python 3 and `mkfs.ext4`. It boots a disposable disk twice, checks the integration routes, verifies that two accounts have separate hint histories and checks configuration persistence across reboot.
+
+In the Desktop checkout, set `BULLSHIFT_VM_IMAGE_DIR` to that output directory. Set `BULLSHIFT_VM_RELEASE_BASE_URL` to the HTTPS release location when packaging an on-demand installation, or use the Desktop packer’s offline option to bundle the files. Desktop uses hashes and sizes from the application package to validate a download before starting the VM.
+
+## Image measurements
+
+Run `python3 vm/guest/smoke.py --benchmark --accel kvm /path/to/image` with QEMU, GNU cpio, gzip and squashfs-tools installed. The benchmark boots a disposable disk, waits five minutes after readiness, then inserts 10,000 synthetic passages and runs local SQL searches. The benchmark adds its fixture to a temporary copy of the initramfs.
+
+One local run of each image on the same x86-64 Linux laptop yielded the following measurements. RSS covers the QEMU process. Download size covers the guest artifacts only.
+
+| Metric | Full initramfs | Compact SquashFS |
+| --- | ---: | ---: |
+| Guest artifacts | 249.1 MiB | 109.0 MiB |
+| Host RSS after five minutes idle | 1,460.6 MiB | 580.0 MiB |
+| Peak host RSS through the indexed insert and searches | 1,461.6 MiB | 581.1 MiB |
+| Local SQL search p95 | 2.04 ms | 2.09 ms |
+
+The compact image reached readiness in 12.0 seconds on a fresh disk. The host resource monitor paused the baseline during startup, so the two cold-boot times are not comparable. These are synthetic local retrieval measurements; provider sync and AI inference require separate measurements.
+
+## Accounts and connectivity
+
+Enable the local VM in Desktop Settings. Import a Google **Desktop app** OAuth client JSON for Gmail, Calendar and Drive. For Notion or Telegram, import a JSON object containing the corresponding pair of string values listed below. Use app registrations you control. GBrain uses the selected HTTPS MCP server and its OAuth flow.
+
+| Provider | JSON keys | Desktop callback |
+| --- | --- | --- |
+| Google | Google's downloaded `installed` client object | `http://127.0.0.1:47835/api/auth/google/callback` |
+| Notion | `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET` | `http://127.0.0.1:47835/api/integrations/notion/callback` |
+| Telegram | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Uses MTProto login |
+| GBrain | Selected MCP endpoint and its registration settings | `http://127.0.0.1:47835/api/integrations/mcp/oauth/callback` |
+
+Application registration settings belong to the Desktop profile. The guest generates encryption keys on first boot and stores them with these settings on its private disk. The backend scopes user grants and synchronized data to the signed-in workspace account. PostgreSQL accepts local peer-authenticated Unix socket connections. The integration API listens on guest loopback and checks a per-boot bridge credential. Electron sends bounded requests over a dedicated virtio serial port.
+
+QEMU user networking provides outbound connectivity. The guest firewall accepts replies to established connections, permits DNS through QEMU's resolver, and permits TCP to public IPv4 destinations on ports 80, 443 and 5222. It blocks other outbound traffic and unsolicited inbound network connections. OAuth uses a temporary listener bound to host loopback on port 47835. The host exposes no guest network ports or shared directories.
 
 ## Search checks
 
-On a disposable PostgreSQL instance with pgvector installed, run the following in order:
+On a disposable PostgreSQL instance with pgvector installed, run the following in order.
 
 ```sh
 psql -v ON_ERROR_STOP=1 -f vm/knowledge/schema.sql
@@ -16,6 +55,4 @@ psql -v ON_ERROR_STOP=1 -f vm/knowledge/search-test.sql
 psql -v ON_ERROR_STOP=1 -f vm/knowledge/search-bench.sql
 ```
 
-Search returns up to three passages for the caller's account and the sources authorized for that meeting. It supports lexical matches and optional vectors generated by a matching local embedding model. The prototype does not ship an embedding model. The correctness and timing fixtures use synthetic records inside rolled-back transactions. Timing measures the warm local SQL path on 10,000 passages, excluding network, transcription and model generation.
-
-This milestone boots and validates the local store. Gmail ingestion, account provisioning, server-to-guest retrieval and local-only delivery and storage of live hints need separate integration before private data can enter this path. Enabling the prototype does not change how existing cloud meetings or integrations store data.
+These SQL fixtures check lexical and optional vector retrieval against synthetic records in rolled-back transactions. Timing measures the warm local SQL path on 10,000 passages. The Desktop integration routes use the backend's provider grants and locally synchronized records, and fetch selected GBrain page text live.
