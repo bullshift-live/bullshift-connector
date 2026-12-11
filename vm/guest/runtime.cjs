@@ -66,6 +66,8 @@ for (const [file, { imports }] of Object.entries(metafile.inputs)) {
   }
 }
 
+// Nest loads its default HTTP adapter by name during NestFactory.create().
+includePackage('@nestjs/platform-express');
 const client = 'node_modules/.prisma/client';
 const engine = readdirSync(client).find(file => /^libquery_engine-.*\.so\.node$/.test(file));
 assert(engine, 'Prisma generated client is missing its native query engine');
