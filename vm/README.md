@@ -4,14 +4,16 @@ Bullshift Desktop runs the private integrations in an x86-64 Linux guest with tw
 
 ## Build and run
 
-Use Docker Buildx with a matching backend checkout containing `src/vm-main.ts`. If the connector and backend are sibling directories named `bullshift-connector` and `backend`, run `vm/guest/build.sh`. With a separate backend worktree, set the path explicitly.
+Run Docker Buildx from this checkout. The integration service and its database migrations live in `vm/service`.
 
 ```sh
-BULLSHIFT_VM_BACKEND_DIR=/absolute/path/to/backend-worktree vm/guest/build.sh
+vm/guest/build.sh
 python3 vm/guest/smoke.py
 ```
 
 The build produces `vmlinuz`, `initramfs.gz`, `rootfs.squashfs` and `SHA256SUMS` in `vm/guest/dist`. The smoke test needs QEMU for x86-64, Python 3 and `mkfs.ext4`. It boots a disposable disk twice, checks the integration routes, verifies that two accounts have separate hint histories and checks configuration persistence across reboot.
+
+To test an upgrade, add `--previous-image /path/to/previous/image` to the smoke command. It initializes the disposable disk with that release before opening it with the new guest.
 
 In the Desktop checkout, set `BULLSHIFT_VM_IMAGE_DIR` to that output directory. Set `BULLSHIFT_VM_RELEASE_BASE_URL` to the HTTPS release location when packaging an on-demand installation, or use the Desktop packer’s offline option to bundle the files. Desktop uses hashes and sizes from the application package to validate a download before starting the VM.
 

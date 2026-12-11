@@ -211,7 +211,9 @@ def exercise(transport, first_boot):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path, default=Path(__file__).with_name("dist"), nargs="?")
-    parser.add_argument("--benchmark", action="store_true", help="measure cold boot, five-minute idle RSS and SQL search")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--previous-image", type=Path, help="initialize the data disk with a previous release")
+    mode.add_argument("--benchmark", action="store_true", help="measure cold boot, five-minute idle RSS and SQL search")
     parser.add_argument("--accel", choices=("kvm", "tcg", "kvm:tcg"), default="kvm:tcg")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
@@ -219,7 +221,7 @@ def main():
         with (directory / "data").open("xb") as disk:
             disk.truncate(1024**3)
         subprocess.run(["mkfs.ext4", "-q", "-F", "-L", "BULLSHIFT_DATA", str(directory / "data")], check=True)
-        boot(args.image, directory, True, benchmark=args.benchmark, accel=args.accel)
+        boot(args.previous_image or args.image, directory, True, benchmark=args.benchmark, accel=args.accel)
         if not args.benchmark:
             boot(args.image, directory, False, accel=args.accel)
             print("Guest cold boot, private API, app configuration, reboot persistence and shutdown passed.")

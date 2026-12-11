@@ -83,7 +83,7 @@ mkdir -p -m 700 /data/integrations
 chown bullshift /data/integrations
 export DATABASE_URL="postgresql://bullshift@localhost/bullshift?host=/run/postgresql"
 cd /app
-su-exec bullshift node node_modules/prisma/build/index.js migrate deploy >/dev/null
+su-exec bullshift psql -Xq -d bullshift -v ON_ERROR_STOP=1 -1 -f /app/prisma/migrate.sql >/dev/null
 for entry in /sys/class/virtio-ports/*; do
     if [ "$(cat "$entry/name")" = bullshift.integrations ]; then
         port=/dev/${entry##*/}
