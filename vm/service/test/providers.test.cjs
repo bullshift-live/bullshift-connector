@@ -8,6 +8,44 @@ test("guest validates the private bridge key format at startup", () => {
   for (const token of [undefined, "", "shared", "x".repeat(64)]) assert.throws(() => new VmAccessGuard(token));
 });
 
+test("VM Gmail requests only read access and uses legacy grants for reads", async t => {
+  const { GoogleProviderService, GMAIL_READ_SCOPE } = require("../dist/google/google-provider.service");
+  const { GmailApi } = require("../dist/google/gmail-api.service");
+  const provider = new GoogleProviderService();
+  const gmail = new GmailApi({}, provider);
+  t.mock.method(provider, "configuration", () => ({
+    clientId: "desktop-test", clientSecret: "fixture", redirectUri: "http://127.0.0.1:47835/api/auth/google/callback",
+  }));
+  t.mock.method(gmail.cipher, "decrypt", () => "fixture-refresh-token");
+  const authorization = new URL(provider.authorizationUrl("state", "nonce", "challenge", "gmail"));
+  assert.deepEqual(authorization.searchParams.get("scope").split(" "), ["openid", "email", "profile", GMAIL_READ_SCOPE]);
+
+  const sendScope = "https://www.googleapis.com/auth/gmail.send";
+  let granted = `${GMAIL_READ_SCOPE} ${sendScope}`;
+  const requests = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "https://oauth2.googleapis.com/token") {
+      assert.equal(init.body.get("scope"), GMAIL_READ_SCOPE);
+      return granted === undefined
+        ? Response.json({ error: "invalid_scope" }, { status: 400 })
+        : Response.json({ access_token: "fixture-token", scope: granted });
+    }
+    assert.equal(url.pathname, "/gmail/v1/users/me/labels");
+    assert.equal(init.method, "GET");
+    assert.equal(init.body, undefined);
+    assert.equal(init.headers.Authorization, "Bearer fixture-token");
+    return Response.json({ labels: [] });
+  });
+
+  assert.deepEqual(await gmail.request({ id: "mailbox", refreshToken: "fixture" }, "labels"), { labels: [] });
+  granted = GMAIL_READ_SCOPE;
+  assert.deepEqual(await provider.refreshCalendarAccess("fixture", "gmail"), { status: "ready", value: "fixture-token" });
+  granted = sendScope;
+  assert.deepEqual(await provider.refreshCalendarAccess("fixture", "gmail"), { status: "reauthorization_required" });
+  granted = undefined;
+  assert.deepEqual(await provider.refreshCalendarAccess("fixture", "gmail"), { status: "reauthorization_required" });
+  assert.equal(requests.mock.callCount(), 5);
+});
+
 test("VM providers enforce workspace access and index private sources", {
   skip: !process.env.VM_TEST_DATABASE_URL,
   timeout: 60_000,
@@ -62,6 +100,12 @@ test("VM providers enforce workspace access and index private sources", {
     for (const path of ["/api/integrations/google-calendar/status", "/api/integrations/google/gmail",
       "/api/integrations/telegram", "/api/integrations/notion", "/api/integrations/mcp/connections", "/api/knowledge", "/api/vm/hints/sources"]) {
       assert.equal((await api(path, { token })).status, 200, path);
+    }
+    const status = await api("/api/integrations/google/gmail", { token });
+    assert.equal((await status.json()).read_only, true);
+    for (const action of ["options", "reply"]) {
+      const path = `/api/glasses/gmail-notifications/${randomUUID()}/${action}`;
+      assert.equal((await api(path, { method: "POST", token })).status, 404, path);
     }
     const sessions = app.get(require("../dist/telegram/telegram-session.store").TelegramSessionStore);
     const telegram = app.get(require("../dist/telegram/telegram-client.service").TelegramClientService);

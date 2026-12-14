@@ -22,8 +22,3 @@ export function observeStage(stage: Stage, outcome: StageOutcome, elapsedMs?: nu
   attempts.inc({stage, outcome});
   if (elapsedMs !== undefined && Number.isFinite(elapsedMs)) duration.observe({stage}, Math.max(0, elapsedMs) / 1000);
 }
-
-export const gmailDispatchDuration = new Histogram({
-  name: "gmail_dispatch_wait_seconds", help: "Elapsed time during Gmail dispatch by phase",
-  labelNames: ["phase"] as const, registers: [backendRegistry], buckets: [0.005,0.025,0.1,0.5,2,5,15,20],
-});

@@ -64,19 +64,6 @@ export function currentText(mail:GmailMail) {
 export function isAnswered(mail:GmailMail, thread:GmailMail[]) {
   return thread.some(m => m.labelIds?.includes("SENT") && !m.labelIds.includes("DRAFT") && Number(m.internalDate) > Number(mail.internalDate));
 }
-export function wireReply(mail:GmailMail, to:string, draft:string, text:string) {
-  const sourceId = header(mail.payload,"Message-ID").trim();
-  if (!/^<[^<>\s]+@[^<>\s]+>$/.test(sourceId) || !address(to)) throw new Error("Missing reply headers");
-  const refs = (header(mail.payload,"References").match(/<[^<>\s]+@[^<>\s]+>/g) ?? []).slice(-12);
-  const subject = header(mail.payload,"Subject").replace(/[\r\n]/g," ");
-  const encoded = Buffer.from(subject,"utf8").toString("base64");
-  const lines = ["To: "+to,"Subject: =?UTF-8?B?"+encoded+"?=","In-Reply-To: "+sourceId,
-    "References: "+[...new Set([...refs,sourceId])].join(" "),"Message-ID: <"+draft+"@bullshift.invalid>",
-    "MIME-Version: 1.0","Content-Type: text/plain; charset=UTF-8","Content-Transfer-Encoding: base64","",
-    Buffer.from(text).toString("base64").match(/.{1,76}/g)?.join("\r\n") ?? ""];
-  return Buffer.from(lines.join("\r\n")).toString("base64url");
-}
-
 export async function loadTextParts(mail:GmailMail,load:(attachmentId:string)=>Promise<string>) {
   async function visit(part:GmailPart):Promise<void> {
     if (part.filename || /^attachment\b/i.test(header(part,"Content-Disposition"))) return;
