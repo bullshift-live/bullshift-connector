@@ -180,7 +180,22 @@ test("VM providers enforce workspace access and index private sources", {
       assert.equal(response.status, 201);
       return response.json();
     };
+    const contextPath = "/api/vm/hints/context";
+    const contextRequest = (account, question, meeting_id = randomUUID(), secret = bridge) =>
+      api(contextPath, {method:"POST",token:account,secret,body:{meeting_id,question}});
+    const context = async (account, question) => {
+      const response = await contextRequest(account, question);
+      assert.equal(response.status, 201);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      return response.json();
+    };
+    assert.equal((await contextRequest(undefined, "agenda")).status,401);
+    assert.equal((await contextRequest(token, "agenda", randomUUID(), "wrong")).status,401);
+    assert.equal((await contextRequest(token, "agenda", "bad")).status,400);
+    assert.equal((await contextRequest(token, "a".repeat(513))).status,400);
+    assert.deepEqual(await context(token,"How about this?"),[]);
     assert.deepEqual(await search(token,source.id),["December agenda"]);
+    assert.deepEqual(await context(token,"December agenda"),[]);
     assert.deepEqual(await search(other,source.id),[]);
     assert.ok((await choose([],[dialog.id])).ok);
     assert.deepEqual(await search(token,source.id),[]);
@@ -201,8 +216,17 @@ test("VM providers enforce workspace access and index private sources", {
     assert.equal(gmail?.title,"Gmail fixture","Gmail indexing created a searchable source");
     assert.match((await search(token,gmail.id,"nightingale")).join(" "),/Nightingale agenda/);
     assert.deepEqual(await search(other,gmail.id,"nightingale"),[]);
+    const [{excerpt: gmailExcerpt, ...gmailSource}] = await context(token,"Where is Nightingale?");
+    assert.deepEqual(gmailSource,gmail);
+    assert.match(gmailExcerpt,/Nightingale agenda/);
+    assert.deepEqual(await context(other,"Nightingale"),[]);
+    assert.deepEqual(await context(token,"Nightingale unrelated"),[]);
     await db.gmailMailbox.update({where:{id:mailbox},data:{knowledgeEnabled:false}});
     assert.deepEqual(await search(token,gmail.id,"nightingale"),[]);
+    assert.deepEqual(await context(token,"Nightingale"),[]);
+    await db.gmailMailbox.update({where:{id:mailbox},data:{knowledgeEnabled:true,revoked:true}});
+    assert.deepEqual(await context(token,"Nightingale"),[]);
+
 
     const page = randomUUID();
     const workspaceId = randomUUID();
@@ -253,8 +277,11 @@ test("VM providers enforce workspace access and index private sources", {
     assert.equal(notion?.title,"Notion fixture","Notion indexing created a searchable source");
     assert.deepEqual(await search(token,notion.id,"skylark"),["Skylark agenda"]);
     assert.deepEqual(await search(other,notion.id,"skylark"),[]);
+    assert.deepEqual(await context(token,"Skylark"),[{...notion,excerpt:"Skylark agenda"}]);
+    assert.deepEqual(await context(other,"Skylark"),[]);
     assert.equal((await api("/api/integrations/notion",{method:"DELETE",token})).status,200);
     assert.deepEqual(await search(token,notion.id,"skylark"),[]);
+    assert.deepEqual(await context(token,"Skylark"),[]);
     const archived = { meeting_id: randomUUID(), id: randomUUID(), hint: "December agenda" };
     const archive = (account, meeting = archived.meeting_id) =>
       api("/api/vm/hints/archive?meeting_id=" + meeting, { token: account });
@@ -270,6 +297,21 @@ test("VM providers enforce workspace access and index private sources", {
     assert.equal(calendarResponse.status,200);
     const calendar = await calendarResponse.json();
     assert.equal(calendar.status,"not_connected");
+    const calendarGrant = {userId:owners[0],googleSub:"calendar-owner",refreshToken:"fixture",
+      scopes:["https://www.googleapis.com/auth/calendar.events.readonly"]};
+    await db.googleConnection.create({data:calendarGrant});
+    const calendarMeeting = await db.meeting.create({data:{
+      id:randomUUID(),userId:owners[0],originKey:"google:calendar-owner:event",title:"Project minutes Atlas review",
+      type:"technical_debate",goals:["Review project"],scheduledAt:new Date("2031-02-03T11:00:00Z"),
+    }});
+    const [calendarContext] = await context(token,"When is the Atlas review?");
+    assert.equal(calendarContext.id,calendarMeeting.id);
+    assert.equal(calendarContext.provider,"calendar");
+    assert.match(calendarContext.excerpt,/Atlas review 2031-02-03/);
+    assert.deepEqual(await context(other,"Atlas review"),[]);
+    await db.googleConnection.update({where:{userId:owners[0]},data:{syncStatus:"reauthorization_required"}});
+    assert.deepEqual(await context(token,"Atlas review"),[]);
+    await db.googleConnection.update({where:{userId:owners[0]},data:{syncStatus:"idle"}});
     const mcpOrigin = "https://gbrain.example.test";
     const mcpResource = mcpOrigin + "/mcp";
     const mcpMetadataPath = "/.well-known/oauth-protected-resource/mcp";
@@ -340,6 +382,13 @@ test("VM providers enforce workspace access and index private sources", {
     });
     const pages = await (await api("/api/knowledge/gbrain/search?connection_id=" + connection + "&q=agenda",{token})).json();
     assert.equal(pages.pages[0].title,"GBrain agenda");
+    const remote = await db.knowledgeItem.create({data:{
+      userId:owners[0],kind:"gbrain",title:"GBrain remoteonly",originKey:`gbrain:${connection}:fixture`,
+      connectionId:connection,pageRef:"page",
+      passages:{create:{ordinal:0,text:"GBrain remoteonly"}},
+    }});
+    assert.ok((await sources()).some(source => source.id === remote.id));
+    assert.deepEqual(await context(token,"remoteonly"),[]);
     const start = await api("/api/vm/drive/connect", { method:"POST", token });
     const cookie = start.headers.get("set-cookie").split(";")[0];
     const flow = await start.json();
@@ -380,8 +429,33 @@ test("VM providers enforce workspace access and index private sources", {
     const imported = await importFile("file",token);
     assert.equal(imported.status,201);
     assert.equal((await imported.json()).excerpt,"Project minutes");
+    const driveContext = (await context(token,"Project minutes")).find(source => source.provider === "drive");
+    assert.equal(driveContext.excerpt,"Project minutes");
+    const fixture = (name, title, text, state = {}) => db.knowledgeItem.create({data:{
+      userId:owners[0],kind:"document",title,originKey:"drive:drive-owner:" + name,
+      passages:{create:{ordinal:0,text}}, ...state,
+    }});
+    const longExcerpt = "Project minutes Atlas " + "x".repeat(850);
+    await fixture("duplicate-one","Duplicate one",longExcerpt);
+    await fixture("duplicate-two","Duplicate two",longExcerpt);
+    const nearby = await fixture("related","Related notes","The Atlas project minutes are filed.");
+    await fixture("disabled","Disabled notes","Project minutes Atlas disabled",{enabled:false});
+    await fixture("processing","Processing notes","Project minutes Atlas processing",{status:"processing"});
+    await fixture("title-only","Metadata only","Actual material");
+    assert.deepEqual(await context(token,"metadata"),[]);
+    await fixture("apart","Separated terms","monarch " + "x".repeat(900) + " pavilion");
+    await fixture("substring","Unrelated prefix","cartwheel " + "x".repeat(900) + " art");
+    assert.deepEqual(await context(token,"monarch pavilion"),[]);
+    assert.deepEqual(await context(token,"art"),[]);
+    const ranked = await context(token,"Project minutes Atlas");
+    assert.equal(ranked.length,3);
+    assert.ok(ranked.some(result => result.id === calendarMeeting.id));
+    assert.ok(ranked.some(result => result.id === nearby.id));
+    assert.equal(ranked.filter(result => result.excerpt === longExcerpt.slice(0,700)).length,1);
+    assert.deepEqual(await context(other,"Project minutes Atlas"),[]);
     assert.equal((await api("/api/vm/drive",{method:"DELETE",token})).status,200);
     assert.equal((await importFile("file",token)).status,409);
+    assert.deepEqual((await context(token,"Project minutes Atlas")).map(source => source.provider),["calendar"]);
   } finally {
     try {
       await db.query("DELETE FROM local_knowledge.hint WHERE account_id=ANY($1::uuid[])",[owners]);
