@@ -1,11 +1,46 @@
 require("reflect-metadata");
 const assert = require("node:assert/strict");
-const { randomBytes, randomUUID } = require("node:crypto");
+const { createHash, randomBytes, randomUUID } = require("node:crypto");
 const { test } = require("node:test");
 const { VmAccessGuard } = require("../dist/vm/vm-access");
 
 test("guest validates the private bridge key format at startup", () => {
   for (const token of [undefined, "", "shared", "x".repeat(64)]) assert.throws(() => new VmAccessGuard(token));
+});
+
+test("the VM exchanges the PKCE verifier and refreshes Google access with only a public client ID", async t => {
+  const { OAuth2Client } = require("google-auth-library");
+  const { GoogleProviderService, GMAIL_READ_SCOPE } = require("../dist/google/google-provider.service");
+  const clientId = "public-test.apps.googleusercontent.com";
+  const redirectUri = "http://127.0.0.1:47835/api/auth/google/callback";
+  const settings = { GOOGLE_CLIENT_ID: clientId, GOOGLE_REDIRECT_URI: redirectUri, GOOGLE_CLIENT_SECRET: "", VM_BRIDGE_TOKEN: "a".repeat(64) };
+  const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, settings);
+  const provider = new GoogleProviderService();
+  const authorization = new URL(provider.authorizationUrl("state", "nonce", "challenge", "gmail"));
+  assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(authorization.searchParams.get("code_challenge"), "challenge");
+  t.mock.method(OAuth2Client.prototype, "verifyIdToken", async () => ({ getPayload: () => ({
+    sub: "subject", nonce: "nonce", email_verified: true, email: "fixture@example.com", iss: "accounts.google.com",
+  }) }));
+  const requests = t.mock.method(globalThis, "fetch", async () => Response.json({
+    id_token: "fixture", refresh_token: "refresh", access_token: "access", scope: GMAIL_READ_SCOPE,
+  }));
+  assert.equal((await provider.exchange("code", "verifier", "nonce")).refreshToken, "refresh");
+  assert.deepEqual(await provider.refreshCalendarAccess("refresh", "gmail"), { status: "ready", value: "access" });
+  const bodies = requests.mock.calls.map(({ arguments: [, init] }) => Object.fromEntries(init.body));
+  assert.deepEqual(bodies, [
+    { code: "code", code_verifier: "verifier", client_id: clientId, redirect_uri: redirectUri, grant_type: "authorization_code" },
+    { client_id: clientId, refresh_token: "refresh", grant_type: "refresh_token", scope: GMAIL_READ_SCOPE },
+  ]);
+  process.env.GOOGLE_REDIRECT_URI = "https://example.com/api/auth/google/callback";
+  assert.throws(() => provider.configuration(), /Google OAuth is not configured/);
 });
 
 test("VM Gmail requests only read access and uses legacy grants for reads", async t => {
@@ -50,6 +85,10 @@ test("VM providers enforce workspace access and index private sources", {
   skip: !process.env.VM_TEST_DATABASE_URL,
   timeout: 60_000,
 }, async t => {
+  const notionClientId = "desktop-notion-fixture";
+  const notionClientSecret = "desktop-notion-secret-fixture";
+  const notionRedirect = "http://127.0.0.1:47835/api/integrations/notion/callback";
+  const mcpRedirect = "http://127.0.0.1:47835/api/integrations/mcp/oauth/callback";
   Object.assign(process.env, {
     DATABASE_URL: process.env.VM_TEST_DATABASE_URL,
     TELEGRAM_SESSION_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
@@ -57,7 +96,10 @@ test("VM providers enforce workspace access and index private sources", {
     GOOGLE_CLIENT_ID: "desktop-test", GOOGLE_CLIENT_SECRET: "installed-secret",
     GOOGLE_REDIRECT_URI: "http://127.0.0.1:47835/api/auth/google/callback",
     GOOGLE_TOKEN_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+    NOTION_CLIENT_ID: notionClientId, NOTION_CLIENT_SECRET: notionClientSecret, NOTION_REDIRECT_URI: notionRedirect,
     NOTION_TOKEN_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+    MCP_OAUTH_REDIRECT_URI: mcpRedirect,
+    MCP_TOKEN_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
   });
   const { NestFactory } = require("@nestjs/core");
   const { VmModule } = require("../dist/vm/vm.module");
@@ -81,7 +123,8 @@ test("VM providers enforce workspace access and index private sources", {
   try {
     await app.listen(0, "127.0.0.1");
     const base = await app.getUrl();
-    const api = (path, { method = "GET", token, cookie, secret = bridge, body } = {}) => fetch(base + path, {
+    const fetchLocal = globalThis.fetch;
+    const api = (path, { method = "GET", token, cookie, secret = bridge, body } = {}) => fetchLocal(base + path, {
       method, redirect: "manual", headers: { "x-bullshift-bridge": secret,
         ...(token && { Authorization: "Bearer " + token }), ...(cookie && { Cookie: cookie }),
         ...(body && { "Content-Type": "application/json" }) }, ...(body && { body: JSON.stringify(body) }),
@@ -162,6 +205,7 @@ test("VM providers enforce workspace access and index private sources", {
     assert.deepEqual(await search(token,gmail.id,"nightingale"),[]);
 
     const page = randomUUID();
+    const workspaceId = randomUUID();
     t.mock.method(NotionApi.prototype, "pages", async function* () {
       yield {id:page,title:"Notion fixture",edited:new Date().toISOString(),removed:false};
     });
@@ -169,8 +213,41 @@ test("VM providers enforce workspace access and index private sources", {
       assert.equal(id,page);
       return "Skylark agenda";
     });
-    await db.notionConnection.create({data:{userId:owners[0],workspaceId:randomUUID(),workspaceName:"Fixture",
-      credentials:new TokenCipher("NOTION_TOKEN_ENCRYPTION_KEY").encrypt(JSON.stringify({access_token:"fixture"}))}});
+    const notionToken = { access_token: "notion-token-fixture", workspace_id: workspaceId, workspace_name: "Fixture" };
+    const notionFetch = t.mock.method(globalThis, "fetch", async (url, init) => {
+      assert.equal(String(url), "https://api.notion.com/v1/oauth/token");
+      assert.equal(init.method, "POST");
+      assert.equal(init.headers.Authorization, "Basic " + Buffer.from(notionClientId + ":" + notionClientSecret).toString("base64"));
+      assert.deepEqual(JSON.parse(init.body), { grant_type: "authorization_code", code: "notion-code", redirect_uri: notionRedirect });
+      return Response.json(notionToken);
+    });
+    const notionPath = "/api/integrations/notion";
+    const notionStart = await api(notionPath + "/start", { method: "POST", token });
+    assert.equal(notionStart.status, 201);
+    const notionConsent = new URL((await notionStart.json()).authorization_url);
+    assert.equal(notionConsent.origin + notionConsent.pathname, "https://api.notion.com/v1/oauth/authorize");
+    assert.equal(notionConsent.searchParams.get("client_id"), notionClientId);
+    assert.equal(notionConsent.searchParams.get("redirect_uri"), notionRedirect);
+    const notionCallback = await api(notionPath + "/callback?" + new URLSearchParams({
+      code: "notion-code", state: notionConsent.searchParams.get("state"),
+    }));
+    assert.equal(notionCallback.status, 200);
+    const notionReceipt = await notionCallback.text();
+    assert.ok(!notionReceipt.includes(notionToken.access_token));
+    const confirmation = notionReceipt.match(/<strong>([A-F0-9]{16})<\/strong>/)?.[1];
+    assert.ok(confirmation);
+    assert.equal(notionFetch.mock.callCount(), 1);
+    notionFetch.mock.restore();
+    const completeNotion = account => api(notionPath + "/complete", { method: "POST", token: account, body: { code: confirmation } });
+    const pendingNotion = await (await api(notionPath, { token })).json();
+    assert.equal(pendingNotion.awaiting_confirmation, true);
+    assert.equal(pendingNotion.connected, false);
+    assert.equal((await completeNotion(other)).status, 400);
+    assert.deepEqual(await (await completeNotion(token)).json(), { connected: true });
+    assert.equal((await completeNotion(token)).status, 400);
+    const storedNotion = await db.notionConnection.findUniqueOrThrow({ where: { userId: owners[0] } });
+    assert.notEqual(storedNotion.credentials, JSON.stringify(notionToken));
+    assert.deepEqual(JSON.parse(new TokenCipher("NOTION_TOKEN_ENCRYPTION_KEY").decrypt(storedNotion.credentials)), notionToken);
     await notionWorker.tick();
     const notion = (await sources()).find(s => s.provider === "notion");
     assert.equal(notion?.title,"Notion fixture","Notion indexing created a searchable source");
@@ -193,7 +270,67 @@ test("VM providers enforce workspace access and index private sources", {
     assert.equal(calendarResponse.status,200);
     const calendar = await calendarResponse.json();
     assert.equal(calendar.status,"not_connected");
-    const connection = randomUUID();
+    const mcpOrigin = "https://gbrain.example.test";
+    const mcpResource = mcpOrigin + "/mcp";
+    const mcpMetadataPath = "/.well-known/oauth-protected-resource/mcp";
+    const mcpPath = "/api/integrations/mcp";
+    let mcpCodeChallenge;
+    let mcpExchanges = 0;
+    const mcpFetch = t.mock.method(globalThis, "fetch", async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      assert.equal(url.origin, mcpOrigin);
+      if (url.pathname === mcpMetadataPath) return Response.json({ resource: mcpResource, authorization_servers: [mcpOrigin] });
+      if (url.pathname === "/.well-known/oauth-authorization-server") return Response.json({
+        issuer: mcpOrigin, authorization_endpoint: mcpOrigin + "/authorize", token_endpoint: mcpOrigin + "/token",
+        response_types_supported: ["code"], grant_types_supported: ["authorization_code"],
+        code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"],
+      });
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      if (url.pathname === "/token") {
+        mcpExchanges++;
+        const form = new URLSearchParams(init?.body ?? await input.text());
+        assert.equal(form.get("client_id"), "desktop-gbrain-fixture");
+        assert.equal(form.get("code"), "mcp-code");
+        assert.equal(form.get("grant_type"), "authorization_code");
+        assert.equal(form.get("redirect_uri"), mcpRedirect);
+        assert.equal(form.has("client_secret"), false);
+        assert.equal(headers.has("authorization"), false);
+        assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"), mcpCodeChallenge);
+        return Response.json({ access_token: "gbrain-token-fixture", token_type: "Bearer" });
+      }
+      assert.equal(url.pathname, "/mcp");
+      if (!headers.has("authorization")) return new Response(null, { status: 401, headers: {
+        "WWW-Authenticate": `Bearer resource_metadata="${mcpOrigin + mcpMetadataPath}"`,
+      } });
+      assert.equal(headers.get("authorization"), "Bearer gbrain-token-fixture");
+      const request = JSON.parse(init?.body ?? await input.text());
+      if (!("id" in request)) return new Response(null, { status: 202 });
+      const result = request.method === "initialize"
+        ? { protocolVersion: request.params.protocolVersion, serverInfo: { name: "GBrain", version: "1" }, capabilities: { tools: {} } }
+        : { tools: [] };
+      return Response.json({ jsonrpc: "2.0", id: request.id, result });
+    });
+    const mcpStart = await api(mcpPath + "/connections", { method: "POST", token, body: {
+      name: "GBrain", server_url: mcpResource, oauth_client: { client_id: "desktop-gbrain-fixture" },
+    } });
+    assert.equal(mcpStart.status, 201);
+    const { connection_id: connection, authorization_url: mcpAuthorization } = await mcpStart.json();
+    const mcpConsent = new URL(mcpAuthorization);
+    assert.equal(mcpConsent.origin + mcpConsent.pathname, mcpOrigin + "/authorize");
+    assert.equal(mcpConsent.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(mcpConsent.searchParams.get("redirect_uri"), mcpRedirect);
+    mcpCodeChallenge = mcpConsent.searchParams.get("code_challenge");
+    assert.match(mcpCodeChallenge, /^[\w-]{43}$/);
+    const mcpCallback = mcpPath + "/oauth/callback?" + new URLSearchParams({
+      state: mcpConsent.searchParams.get("state"), code: "mcp-code", iss: mcpOrigin,
+    });
+    assert.equal((await api(mcpCallback)).status, 200);
+    assert.equal((await api(mcpCallback)).status, 400);
+    const connectionPath = mcpPath + "/connections/" + connection;
+    assert.equal((await (await api(connectionPath, { token })).json()).status, "connected");
+    assert.equal((await api(connectionPath, { token: other })).status, 404);
+    assert.equal(mcpExchanges, 1);
+    mcpFetch.mock.restore();
     const mcp = app.get(require("../dist/mcp/mcp.service").McpService);
     t.mock.method(mcp,"searchLibraryPages",async (user,id,q) => {
       assert.equal(user,owners[0]);
@@ -215,7 +352,7 @@ test("VM providers enforce workspace access and index private sources", {
       refreshToken:refresh, scopes:[DRIVE_READ_SCOPE] }));
     const callback = "/api/auth/google/callback?code=test&state=" + consent.searchParams.get("state");
     assert.equal((await api(callback)).status, 401);
-    assert.ok((await api(callback, { cookie })).status < 400);
+    assert.deepEqual(await (await api(callback, { cookie })).json(), { status: "ready" });
     const result = auth => api("/api/auth/google/result", { method:"POST", token:auth, cookie, body:{poll_token:flow.poll_token} });
     assert.equal((await result(other)).status,401);
     assert.deepEqual(await (await result(token)).json(), {status:"connected"});
