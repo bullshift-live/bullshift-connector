@@ -217,6 +217,16 @@ test("VM providers enforce workspace access and index private sources", {
     assert.match((await search(token,gmail.id,"nightingale")).join(" "),/Nightingale agenda/);
     assert.deepEqual(await search(other,gmail.id,"nightingale"),[]);
     const [{excerpt: gmailExcerpt, ...gmailSource}] = await context(token,"Where is Nightingale?");
+    const memory = (account, question = "Nightingale", secret = bridge) =>
+      api("/api/vm/hints/memory", {method:"POST",token:account,secret,body:{question}});
+    assert.equal((await memory(undefined)).status,401);
+    assert.equal((await memory(token,"Nightingale","wrong")).status,401);
+    assert.equal((await memory(token,"x".repeat(513))).status,400);
+    const match = await memory(token);
+    assert.equal(match.status,201);
+    assert.equal(match.headers.get("cache-control"),"no-store");
+    assert.deepEqual(await match.json(),[{...gmail,excerpt:gmailExcerpt}]);
+    assert.deepEqual(await (await memory(other)).json(),[]);
     assert.deepEqual(gmailSource,gmail);
     assert.match(gmailExcerpt,/Nightingale agenda/);
     assert.deepEqual(await context(other,"Nightingale"),[]);
@@ -224,6 +234,7 @@ test("VM providers enforce workspace access and index private sources", {
     await db.gmailMailbox.update({where:{id:mailbox},data:{knowledgeEnabled:false}});
     assert.deepEqual(await search(token,gmail.id,"nightingale"),[]);
     assert.deepEqual(await context(token,"Nightingale"),[]);
+    assert.deepEqual(await (await memory(token)).json(),[]);
     await db.gmailMailbox.update({where:{id:mailbox},data:{knowledgeEnabled:true,revoked:true}});
     assert.deepEqual(await context(token,"Nightingale"),[]);
 

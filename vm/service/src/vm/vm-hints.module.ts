@@ -95,7 +95,17 @@ export class VmHintsController {
   async context(@Req() req: PrincipalRequest, @Body() input: unknown) {
     const body = record(input);
     uuidField(body.meeting_id, "meeting_id");
-    const terms = searchTerms(stringField(body.question, "question", 512)).filter(term => !questionWords.has(term));
+    return this.lookup(req.auth.userId, body.question);
+  }
+
+  @Post("memory")
+  @Header("Cache-Control", "no-store")
+  memory(@Req() req: PrincipalRequest, @Body() input: unknown) {
+    return this.lookup(req.auth.userId, record(input).question);
+  }
+
+  private async lookup(owner: string, question: unknown) {
+    const terms = searchTerms(stringField(question, "question", 512)).filter(term => !questionWords.has(term));
     if (!terms.length) return [];
 
     const { rows } = await this.db.query<{ id: string; title: string; provider: string; text: string }>(`
@@ -119,7 +129,7 @@ export class VmHintsController {
       SELECT id,title,provider,text FROM ranked
       WHERE coverage>=least(2,cardinality($3::text[]))
       ORDER BY coverage DESC,ts_rank_cd(document,q) DESC,id,ordinal LIMIT 18
-    `, [req.auth.userId, terms.join(" | "), terms]);
+    `, [owner, terms.join(" | "), terms]);
 
     // shortcut: the ranked shortlist may contain repeated excerpts, deduplicate in SQL if repetition exhausts it.
     const excerpts = new Set<string>();
