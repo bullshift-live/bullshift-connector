@@ -195,6 +195,7 @@ def exercise(transport, first_boot):
         meeting = "99000000-0000-4000-8000-000000000002"
         if not first_boot:
             assert request("POST", "/api/vm/hints/context", {"meeting_id": meeting, "question": "agenda"}, status=201) == []
+            assert request("POST", "/api/vm/hints/memory", {"question": "agenda"}, status=201) == []
         archive = "/api/vm/hints/archive"
         if first_boot:
             request("POST", archive, {"id": ACCOUNT, "meeting_id": meeting, "hint": "local smoke hint"}, status=201)
