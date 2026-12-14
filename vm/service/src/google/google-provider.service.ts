@@ -2,7 +2,7 @@ import { BadGatewayException, Injectable, ServiceUnavailableException, Unauthori
 import { OAuth2Client } from "google-auth-library";
 
 export const DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
-export const GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send"];
+export const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 export const CALENDAR_READ_SCOPE = "https://www.googleapis.com/auth/calendar.events.readonly";
 export const CALENDAR_WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.events.owned";
 export function acceptsCalendarRead(scopes: unknown): boolean {
@@ -54,7 +54,7 @@ export class GoogleProviderService {
       client_id: config.clientId,
       redirect_uri: config.redirectUri,
       response_type: "code",
-      scope: ["openid", "email", "profile", ...(calendar === "drive" ? [DRIVE_READ_SCOPE] : calendar === "gmail" ? GMAIL_SCOPES : calendar ? [calendar === "write" ? CALENDAR_WRITE_SCOPE : CALENDAR_READ_SCOPE] : [])].join(" "),
+      scope: ["openid", "email", "profile", ...(calendar === "drive" ? [DRIVE_READ_SCOPE] : calendar === "gmail" ? [GMAIL_READ_SCOPE] : calendar ? [calendar === "write" ? CALENDAR_WRITE_SCOPE : CALENDAR_READ_SCOPE] : [])].join(" "),
       state, nonce,
       code_challenge: codeChallenge,
       code_challenge_method: "S256",
@@ -107,15 +107,17 @@ export class GoogleProviderService {
       const response = await fetch("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token" }),
+        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token",
+          ...(write === "gmail" && { scope: GMAIL_READ_SCOPE }) }),
         redirect: "error",
         signal: AbortSignal.timeout(CALENDAR_REQUEST_TIMEOUT_MS),
       });
       if (response.status === 429 || response.status >= 500) return unavailable(response);
       const data = await response.json() as { error?: unknown; access_token?: unknown; scope?: unknown };
-      if (!response.ok) return data.error === "invalid_grant" ? { status: "reauthorization_required" } : unavailable(response);
+      if (!response.ok) return data.error === "invalid_grant" || (write === "gmail" && data.error === "invalid_scope")
+        ? { status: "reauthorization_required" } : unavailable(response);
       const scopes = typeof data.scope === "string" ? data.scope.split(/\s+/) : null;
-      if (scopes && !(write === "drive" ? scopes.includes(DRIVE_READ_SCOPE) : write === "gmail" ? GMAIL_SCOPES.every(scope => scopes.includes(scope)) : write ? scopes.includes(CALENDAR_WRITE_SCOPE) : acceptsCalendarRead(scopes)))
+      if (scopes && !(write === "drive" ? scopes.includes(DRIVE_READ_SCOPE) : write === "gmail" ? scopes.includes(GMAIL_READ_SCOPE) : write ? scopes.includes(CALENDAR_WRITE_SCOPE) : acceptsCalendarRead(scopes)))
         return { status: "reauthorization_required" };
       if (typeof data.access_token !== "string" || !data.access_token) return { status: "unavailable" };
       return { status: "ready", value: data.access_token };

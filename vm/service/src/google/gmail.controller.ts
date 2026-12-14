@@ -43,21 +43,6 @@ export class GmailController {
     return result;
   }
 
-  @Post(":id/options") @Header("Cache-Control","no-store")
-  async options(@Req() req:PrincipalRequest,@Param("id") id:string) {
-    await this.limits.checkShared("gmail-options:"+req.auth.userId,12,60000);
-    const result = await this.reader.options(req.auth.userId,uuidField(id,"id"));
-    await this.auth.resolve(req.headers.authorization);
-    return result;
-  }
-
-  @Post(":id/reply") @Header("Cache-Control","no-store")
-  async reply(@Req() req:PrincipalRequest,@Param("id") id:string,@Body() raw:unknown) {
-    await this.limits.checkShared("gmail-send:"+req.auth.userId,20,60000);
-    const body = record(raw);
-    return this.reader.reply(req.auth.userId,uuidField(id,"id"),uuidField(body.draft_id,"draft_id"),stringField(body.text,"text",500));
-  }
-
   @Post(":id/dismiss")
   dismiss(@Req() req:PrincipalRequest,@Param("id") id:string) {return this.reader.dismiss(req.auth.userId,uuidField(id,"id"));}
 }

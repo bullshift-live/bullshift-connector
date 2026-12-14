@@ -42,6 +42,8 @@ The compact image reached readiness in 12.0 seconds on a fresh disk. The host re
 
 Enable the local VM in Desktop Settings. Import a Google **Desktop app** OAuth client JSON for Gmail, Calendar and Drive. For Notion or Telegram, import a JSON object containing the corresponding pair of string values listed below. Use app registrations you control. GBrain uses the selected HTTPS MCP server and its OAuth flow.
 
+Development builds of Desktop can supply a default Google registration over the private bridge. The guest keeps any existing registration. Gmail requests `gmail.readonly` and uses only GET requests to the Gmail API. Updating the guest does not revoke permissions previously granted at Google.
+
 | Provider | JSON keys | Desktop callback |
 | --- | --- | --- |
 | Google | Google's downloaded `installed` client object | `http://127.0.0.1:47835/api/auth/google/callback` |

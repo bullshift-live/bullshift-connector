@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 ACCOUNT = "99000000-0000-4000-8000-000000000001"
 READY = "BULLSHIFT_INTEGRATIONS_READY"
@@ -206,6 +207,20 @@ def exercise(transport, first_boot):
             request("POST", "/vm/configure", {"TELEGRAM_API_ID": "invalid", "TELEGRAM_API_HASH": "bad"}, status=400)
             request("POST", "/vm/configure", {"NOTION_CLIENT_ID": "smoke", "NOTION_CLIENT_SECRET": "smoke"})
             assert request("GET", "/api/integrations/notion")["configured"]
+        else:
+            # Only the second boot is guaranteed to use the new image during upgrades.
+            google = {"GOOGLE_CLIENT_ID": "smoke.apps.googleusercontent.com", "GOOGLE_CLIENT_SECRET": "smoke"}
+            request("POST", "/vm/google-default", {**google, "TELEGRAM_API_ID": "1"}, status=400)
+            request("POST", "/vm/google-default", google)
+            request("POST", "/vm/google-default", {**google, "GOOGLE_CLIENT_ID": "other.apps.googleusercontent.com"})
+            assert request("GET", "/api/integrations/notion")["configured"]
+            assert request("GET", "/api/integrations/google/gmail")["read_only"]
+            flow = request("POST", "/api/integrations/google/gmail/start", status=201)
+            query = parse_qs(urlsplit(flow["authorization_url"]).query)
+            assert query["client_id"] == [google["GOOGLE_CLIENT_ID"]]
+            assert query["code_challenge_method"] == ["S256"]
+            scopes = set(query["scope"][0].split()) - {"openid", "email", "profile"}
+            assert scopes == {"https://www.googleapis.com/auth/gmail.readonly"}
 
 
 def main():

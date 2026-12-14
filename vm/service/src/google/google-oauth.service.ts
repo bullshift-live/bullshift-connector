@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { AuthService } from "../auth/auth.service";
 import type { Principal } from "../auth/auth.types";
 import { DatabaseService } from "../database/database.service";
-import { acceptsCalendarRead, DRIVE_READ_SCOPE, GMAIL_SCOPES, CALENDAR_READ_SCOPE, CALENDAR_WRITE_SCOPE, GoogleProviderService, type GoogleAuthorization, type GoogleIdentity } from "./google-provider.service";
+import { acceptsCalendarRead, DRIVE_READ_SCOPE, GMAIL_READ_SCOPE, CALENDAR_READ_SCOPE, CALENDAR_WRITE_SCOPE, GoogleProviderService, type GoogleAuthorization, type GoogleIdentity } from "./google-provider.service";
 import { GoogleTokenCipher } from "./google-token-cipher";
 
 type Purpose = "drive" | "gmail" | "companion_gmail" | "companion_login" | "login" | "link" | "calendar" | "calendar_write";
@@ -80,11 +80,11 @@ export class GoogleOAuthService {
       }
       // Persist write access only after an explicit write consent flow.
       const gmail = flow.purpose === "gmail" || flow.purpose === "companion_gmail";
-      if (gmail && !GMAIL_SCOPES.every(scope => authorization.scopes.includes(scope)))
-        throw new BadRequestException("Required Gmail permissions were not granted");
+      if (gmail && !authorization.scopes.includes(GMAIL_READ_SCOPE))
+        throw new BadRequestException("Required Gmail read permission was not granted");
       const drive = flow.purpose === "drive";
       if (drive && !authorization.scopes.includes(DRIVE_READ_SCOPE)) throw new BadRequestException("Drive read permission was not granted");
-      const scopes = drive ? [DRIVE_READ_SCOPE] : gmail ? GMAIL_SCOPES :
+      const scopes = drive ? [DRIVE_READ_SCOPE] : gmail ? [GMAIL_READ_SCOPE] :
         [flow.purpose === "calendar_write" ? CALENDAR_WRITE_SCOPE : CALENDAR_READ_SCOPE];
       const credentials = drive || calendar || gmail ? this.cipher.encrypt(JSON.stringify({ refreshToken: authorization.refreshToken, scopes })) : null;
       // The external browser proves consent to the companion with a separate, single-use code.
@@ -157,7 +157,7 @@ export class GoogleOAuthService {
     try { this.provider.configuration(); this.cipher.assertConfigured(); } catch { configured = false; }
     const mailbox = await this.database.gmailMailbox.findUnique({where:{userId},select:{email:true,revoked:true,knowledgeEnabled:true,knowledgeHistory:true,knowledgeFailures:true,
       _count:{select:{knowledgeItems:true}}}});
-    return {configured, connected: !!mailbox && !mailbox.revoked, email: mailbox?.email ?? null,
+    return {configured, read_only:true, connected: !!mailbox && !mailbox.revoked, email: mailbox?.email ?? null,
       knowledge_enabled: mailbox?.knowledgeEnabled ?? false, knowledge_count:mailbox?._count.knowledgeItems ?? 0,
       knowledge_status:!mailbox?.knowledgeEnabled || mailbox.revoked ? "off" : mailbox.knowledgeFailures ? "retrying" : mailbox.knowledgeHistory ? "ready" : "indexing", reauthorization_required: mailbox?.revoked ?? false};
   }

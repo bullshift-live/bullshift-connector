@@ -14,7 +14,7 @@ export class GmailApi {
   private readonly tokens = new Map<string,{token:string;until:number;credential:string}>();
   constructor(private readonly db:DatabaseService, private readonly google:GoogleProviderService) {}
 
-  async access(box:GmailMailbox) {
+  private async access(box:GmailMailbox) {
     if (box.revoked) throw new NotFoundException("Reconnect Gmail");
     const cached = this.tokens.get(box.id);
     if (cached && cached.until > Date.now() && cached.credential === box.refreshToken) return cached.token;
@@ -29,19 +29,19 @@ export class GmailApi {
     return refreshed.value;
   }
 
-  async invalidate(box:GmailMailbox) {
+  private async invalidate(box:GmailMailbox) {
     this.tokens.delete(box.id);
     await this.db.gmailMailbox.updateMany({where:{id:box.id,refreshToken:box.refreshToken},data:{revoked:true}});
   }
 
-  async request<T>(box:GmailMailbox,path:string,params:Record<string,string>={},body?:object,dispatchToken?:string):Promise<T> {
-    const token = dispatchToken ?? await this.access(box);
+  async request<T>(box:GmailMailbox,path:string,params:Record<string,string>={}):Promise<T> {
+    const token = await this.access(box);
     const url = new URL("https://gmail.googleapis.com/gmail/v1/users/me/"+path);
     url.search = new URLSearchParams(params).toString();
     let response:Response;
     try {
-      response = await fetch(url,{headers:{Authorization:"Bearer "+token,...(body && {"Content-Type":"application/json"})},
-        method:body ? "POST" : "GET",body:body && JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(7000)});
+      response = await fetch(url,{headers:{Authorization:"Bearer "+token},
+        method:"GET",redirect:"error",signal:AbortSignal.timeout(7000)});
     } catch {throw new GmailRequestError(503);}
     if (response.status === 401) {
       this.tokens.delete(box.id);
@@ -52,7 +52,7 @@ export class GmailApi {
       const retryMs = /^\d+$/.test(delay) ? Number(delay)*1000 : Math.max(0,Date.parse(delay)-Date.now()) || 0;
       if (response.status === 403) {
         const data = await response.json().catch(()=>null);
-        if (!dispatchToken && data?.error?.errors?.some((e:{reason:string}) => e.reason === "insufficientPermissions")) await this.invalidate(box);
+        if (data?.error?.errors?.some((e:{reason:string}) => e.reason === "insufficientPermissions")) await this.invalidate(box);
       }
       throw new GmailRequestError(response.status,retryMs);
     }

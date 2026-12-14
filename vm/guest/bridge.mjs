@@ -95,11 +95,17 @@ async function request({ method, path, account, body }) {
       !["GET","POST","PUT","PATCH","DELETE"].includes(method) || typeof path !== "string" || path.length > 8192) {
     return { status: 400, body: { message: "Invalid integration request" } };
   }
-  if (path === "/vm/configure" && method === "POST") {
+  const googleDefault = path === "/vm/google-default";
+  if ((path === "/vm/configure" || googleDefault) && method === "POST") {
     if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length ||
         Object.entries(body).some(([k,v]) => !providerKeys.has(k) || typeof v !== "string" || !v.trim() || v.length > 4096 ||
           /[\x00-\x1f\x7f]/.test(v))) return {status: 400, body: {message: "Invalid provider settings"}};
+    if (googleDefault && (!body.GOOGLE_CLIENT_ID || !body.GOOGLE_CLIENT_SECRET || Object.keys(body).length !== 2))
+      return {status: 400, body: {message: "Expected a Google Desktop registration"}};
     const previous = await load();
+    // The bridge serializes requests, including concurrent manual and automatic imports.
+    if (googleDefault && (previous.GOOGLE_CLIENT_ID || previous.GOOGLE_CLIENT_SECRET))
+      return {status: 200, body: {configured: true}};
     const settings = {...previous, ...body};
     if ((settings.GOOGLE_CLIENT_ID && !/^[\w.-]+\.apps\.googleusercontent\.com$/.test(settings.GOOGLE_CLIENT_ID)) ||
         (settings.TELEGRAM_API_ID && (!/^[1-9]\d{0,9}$/.test(settings.TELEGRAM_API_ID) || Number(settings.TELEGRAM_API_ID) > 2147483647)) ||

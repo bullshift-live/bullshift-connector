@@ -12,7 +12,7 @@ const guestHandlers: Record<string, readonly string[]> = {
     "calendar", "calendarWrite", "callback", "result", "status", "live", "events", "selectCalendarEvent", "disconnect"],
   GoogleCalendarPublishController: ["publish"],
   GmailLabelsController: ["labels"],
-  GmailController: ["list", "read", "options", "reply", "dismiss", "summary"],
+  GmailController: ["list", "read", "dismiss", "summary"],
   AccountTelegramController: ["status", "send", "startQr", "pollQr", "cancelQr", "verify", "dialogs", "selected", "save", "disconnect"],
   TelegramReplyController: ["list", "draft", "status", "send"],
   NotionController: ["status", "start", "callback", "complete", "disconnect"],
