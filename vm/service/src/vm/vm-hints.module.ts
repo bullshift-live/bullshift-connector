@@ -9,20 +9,24 @@ import { McpModule } from "../mcp/mcp.module";
 
 type Source = { id: string; title: string; provider: string; connection_id: string | null; page_ref: string | null };
 
-// Reuse the same current grants for listing and retrieval so disconnected sources disappear from both.
+// Keep the current grants shared by manual and automatic retrieval.
+const gmailGrant = `EXISTS (SELECT FROM "GmailMailbox" b WHERE b.id=k.gmail_mailbox_id
+    AND b."userId"=k.user_id AND NOT b.revoked AND b."knowledgeEnabled")`;
+const localKnowledgeGrants = `(k.origin_key LIKE 'notion:%' AND EXISTS (SELECT FROM notion_connections n WHERE n.user_id=k.user_id
+    AND n.workspace_id::text=split_part(k.origin_key,':',2)))
+  OR (k.origin_key LIKE 'drive:%' AND EXISTS (SELECT FROM vm_drive_grants g WHERE g.user_id=k.user_id
+    AND g.google_sub=split_part(k.origin_key,':',2)))`;
+const calendarFrom = `FROM meetings m JOIN google_connections g ON g.user_id=m.user_id
+  WHERE m.user_id=$1::uuid AND g.sync_status<>'reauthorization_required' AND m.origin_key LIKE 'google:%'
+    AND split_part(m.origin_key,':',2)=g.google_sub
+    AND g.scopes ?| array['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events.owned']`;
 const sources = `WITH sources AS (
   SELECT k.id::text, k.title, split_part(k.origin_key,':',1) AS provider, k.connection_id, k.page_ref
   FROM knowledge_items k WHERE k.user_id=$1::uuid AND k.enabled AND k.status='ready' AND (
-    EXISTS (SELECT FROM "GmailMailbox" b WHERE b.id=k.gmail_mailbox_id AND b."userId"=k.user_id AND NOT b.revoked AND b."knowledgeEnabled")
-    OR (k.origin_key LIKE 'notion:%' AND EXISTS (SELECT FROM notion_connections n WHERE n.user_id=k.user_id
-      AND n.workspace_id::text=split_part(k.origin_key,':',2)))
-    OR (k.origin_key LIKE 'drive:%' AND EXISTS (SELECT FROM vm_drive_grants g WHERE g.user_id=k.user_id
-      AND g.google_sub=split_part(k.origin_key,':',2)))
+    ${gmailGrant} OR ${localKnowledgeGrants}
     OR (k.kind='gbrain' AND EXISTS (SELECT FROM mcp_connections m WHERE m.user_id=k.user_id AND m.id=k.connection_id AND m.status='connected')))
   UNION ALL
-  SELECT m.id::text, m.title, 'calendar', NULL, NULL FROM meetings m JOIN google_connections g ON g.user_id=m.user_id
-  WHERE m.user_id=$1::uuid AND g.sync_status<>'reauthorization_required' AND m.origin_key LIKE 'google:%' AND split_part(m.origin_key,':',2)=g.google_sub
-    AND g.scopes ?| array['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events.owned']
+  SELECT m.id::text, m.title, 'calendar', NULL, NULL ${calendarFrom}
   UNION ALL
   SELECT s.id::text || '/' || c.chat_id,p.name,'telegram',NULL,NULL FROM telegram_context_cursors c
   JOIN telegram_selected_chats sc USING(session_id,chat_id)
@@ -36,6 +40,8 @@ const sources = `WITH sources AS (
   SELECT DISTINCT n.session_id::text || '/' || n.chat_id, n.title, 'telegram-group',NULL::uuid,NULL::text
   FROM telegram_active_group_notification_messages n WHERE n.user_id=$1::uuid
 )`;
+
+const questionWords = new Set("who where when which was were did does please tell show find could would should где кто чем почему какой давайте хорошо спасибо сейчас уже нет думаю просто конечно может нужно можно так для или это ещё еще есть нас все как yes okay thanks right just now never also".split(" "));
 
 @Controller("api/vm/hints")
 @UseGuards(AuthGuard)
@@ -82,6 +88,53 @@ export class VmHintsController {
     const result = await this.db.query<{text: string}>(`${sources} SELECT matches.text FROM to_tsquery('simple',$3) q
       CROSS JOIN LATERAL (${query} LIMIT 3) matches`, [...params, terms.join(" | ")]);
     return result.rows.flatMap(row => excerptAroundMatch(row.text, terms) ?? []);
+  }
+
+  @Post("context")
+  @Header("Cache-Control", "no-store")
+  async context(@Req() req: PrincipalRequest, @Body() input: unknown) {
+    const body = record(input);
+    uuidField(body.meeting_id, "meeting_id");
+    const terms = searchTerms(stringField(body.question, "question", 512)).filter(term => !questionWords.has(term));
+    if (!terms.length) return [];
+
+    const { rows } = await this.db.query<{ id: string; title: string; provider: string; text: string }>(`
+      WITH search_query AS (SELECT to_tsquery('simple',$2) AS q), candidates AS (
+        SELECT k.id,k.title,split_part(k.origin_key,':',1) AS provider,p.text,p.ordinal,
+          to_tsvector('simple',p.text) AS document,q
+        FROM knowledge_passages p JOIN knowledge_items k ON k.id=p.item_id CROSS JOIN search_query
+        WHERE k.user_id=$1::uuid AND k.enabled AND k.status='ready' AND k.kind<>'gbrain'
+          AND ((k.origin_key LIKE 'gmail:%' AND ${gmailGrant}) OR ${localKnowledgeGrants})
+          AND to_tsvector('simple',p.text) @@ q
+        UNION ALL
+        SELECT m.id,m.title,'calendar',concat_ws(' ',m.title,m.scheduled_at::text),0,
+          to_tsvector('simple',m.title),(SELECT q FROM search_query)
+        ${calendarFrom} AND m.scheduled_at IS NOT NULL AND m.calendar_sync_issue IS DISTINCT FROM 'cancelled'
+          AND to_tsvector('simple',m.title) @@ (SELECT q FROM search_query)
+      ), ranked AS (
+        SELECT *, (SELECT count(*) FROM unnest(tsvector_to_array(document)) AS word
+          WHERE word=ANY($3::text[])) AS coverage
+        FROM candidates
+      )
+      SELECT id,title,provider,text FROM ranked
+      WHERE coverage>=least(2,cardinality($3::text[]))
+      ORDER BY coverage DESC,ts_rank_cd(document,q) DESC,id,ordinal LIMIT 18
+    `, [req.auth.userId, terms.join(" | "), terms]);
+
+    // shortcut: the ranked shortlist may contain repeated excerpts, deduplicate in SQL if repetition exhausts it.
+    const excerpts = new Set<string>();
+    const matches = [];
+    for (const { id, title, provider, text } of rows) {
+      const excerpt = excerptAroundMatch(text, terms);
+      if (!excerpt || excerpts.has(excerpt)) continue;
+      // Ranking used the whole passage. Only disclose a window that still contains the matching words.
+      const words = new Set(excerpt.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+      if (terms.filter(term => words.has(term)).length < Math.min(terms.length, 2)) continue;
+      excerpts.add(excerpt);
+      matches.push({ id, title, provider, excerpt });
+      if (matches.length === 3) break;
+    }
+    return matches;
   }
 
   @Post("archive")

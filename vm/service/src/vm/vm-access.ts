@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 const guestHandlers: Record<string, readonly string[]> = {
   ReadinessController: ["ready"],
   VmSessionController: ["session"],
-  VmHintsController: ["list", "search", "save", "history"],
+  VmHintsController: ["list", "search", "context", "save", "history"],
   VmDriveController: ["status", "connect", "disconnect", "importFile"],
   GoogleController: ["link", "startMailbox", "gmailStatus", "updateMailboxKnowledge", "disconnectMailbox",
     "calendar", "calendarWrite", "callback", "result", "status", "live", "events", "selectCalendarEvent", "disconnect"],
