@@ -35,6 +35,7 @@ async function load() {
 async function start(settings) {
   child = spawn(process.execPath, ["dist/vm-main.js"], { cwd: "/app", stdio: "ignore", env: {
     ...process.env, ...settings, NODE_ENV: "production", VM_BRIDGE_TOKEN: bridgeToken,
+    GOOGLE_CLIENT_SECRET: settings.GOOGLE_CLIENT_SECRET ?? "",
     GOOGLE_REDIRECT_URI: callback + "/api/auth/google/callback",
     NOTION_REDIRECT_URI: callback + "/api/integrations/notion/callback",
     MCP_OAUTH_REDIRECT_URI: callback + "/api/integrations/mcp/oauth/callback",
@@ -100,17 +101,20 @@ async function request({ method, path, account, body }) {
     if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length ||
         Object.entries(body).some(([k,v]) => !providerKeys.has(k) || typeof v !== "string" || !v.trim() || v.length > 4096 ||
           /[\x00-\x1f\x7f]/.test(v))) return {status: 400, body: {message: "Invalid provider settings"}};
-    if (googleDefault && (!body.GOOGLE_CLIENT_ID || !body.GOOGLE_CLIENT_SECRET || Object.keys(body).length !== 2))
+    if (googleDefault && (!body.GOOGLE_CLIENT_ID || Object.keys(body).length !== (body.GOOGLE_CLIENT_SECRET ? 2 : 1)))
       return {status: 400, body: {message: "Expected a Google Desktop registration"}};
+    if (body.GOOGLE_CLIENT_SECRET && !body.GOOGLE_CLIENT_ID)
+      return {status: 400, body: {message: "Expected a Google Desktop client ID"}};
     const previous = await load();
     // The bridge serializes requests, including concurrent manual and automatic imports.
     if (googleDefault && (previous.GOOGLE_CLIENT_ID || previous.GOOGLE_CLIENT_SECRET))
       return {status: 200, body: {configured: true}};
     const settings = {...previous, ...body};
+    if (body.GOOGLE_CLIENT_ID && !body.GOOGLE_CLIENT_SECRET) delete settings.GOOGLE_CLIENT_SECRET;
     if ((settings.GOOGLE_CLIENT_ID && !/^[\w.-]+\.apps\.googleusercontent\.com$/.test(settings.GOOGLE_CLIENT_ID)) ||
         (settings.TELEGRAM_API_ID && (!/^[1-9]\d{0,9}$/.test(settings.TELEGRAM_API_ID) || Number(settings.TELEGRAM_API_ID) > 2147483647)) ||
         (settings.TELEGRAM_API_HASH && !/^[a-f\d]{32}$/i.test(settings.TELEGRAM_API_HASH)) ||
-        [["GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET"], ["NOTION_CLIENT_ID","NOTION_CLIENT_SECRET"], ["TELEGRAM_API_ID","TELEGRAM_API_HASH"]]
+        [["NOTION_CLIENT_ID","NOTION_CLIENT_SECRET"], ["TELEGRAM_API_ID","TELEGRAM_API_HASH"]]
           .some(([id, secret]) => Boolean(settings[id]) !== Boolean(settings[secret]))) {
       return {status: 400, body: {message: "Invalid provider application credentials"}};
     }

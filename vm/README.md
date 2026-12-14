@@ -1,6 +1,6 @@
 # Linux guest for Bullshift Desktop
 
-Bullshift Desktop runs the private integrations in an x86-64 Linux guest with two virtual CPUs and a 768 MiB guest RAM limit. PostgreSQL 17 and pgvector use a separate ext4 disk in the Desktop profile. The read-only system disk is SquashFS. The small initramfs mounts it before starting PostgreSQL and the integration service. Rebuilding the guest preserves the separate data disk. Its protection at rest depends on host disk encryption.
+Bullshift Desktop runs the private integrations in an x86-64 Linux guest with two virtual CPUs and a 768 MiB guest RAM limit. PostgreSQL 17 and pgvector use a separate ext4 disk in the Desktop profile. The read-only system disk is SquashFS. The small initramfs mounts it before starting PostgreSQL and the integration service. Rebuilding the guest preserves the separate data disk. Desktop handles disk encryption on the host. Recent builds wrap new data disks in LUKS-encrypted qcow2 and can migrate a stopped legacy disk. The guest still sees ext4. Legacy disks, retained originals and the disposable smoke-test disk are plaintext.
 
 ## Build and run
 
@@ -40,13 +40,13 @@ The compact image reached readiness in 12.0 seconds on a fresh disk. The host re
 
 ## Accounts and connectivity
 
-Enable the local VM in Desktop Settings. Import a Google **Desktop app** OAuth client JSON for Gmail, Calendar and Drive. For Notion or Telegram, import a JSON object containing the corresponding pair of string values listed below. Use app registrations you control. GBrain uses the selected HTTPS MCP server and its OAuth flow.
+Enable local storage under **Integrations → On this computer**. A packaged Desktop can provide a public Google Desktop client ID for Gmail, Calendar and Drive. The guest uses PKCE with a loopback callback. A manually imported Desktop app JSON takes precedence. For Notion, enter your own public integration registration in the local card. The guest exchanges codes directly with Notion. The existing JSON import also accepts the provider pairs below. Use app registrations you control. GBrain uses the selected HTTPS MCP server and its OAuth flow.
 
 Development builds of Desktop can supply a default Google registration over the private bridge. The guest keeps any existing registration. Gmail requests `gmail.readonly` and uses only GET requests to the Gmail API. Updating the guest does not revoke permissions previously granted at Google.
 
 | Provider | JSON keys | Desktop callback |
 | --- | --- | --- |
-| Google | Google's downloaded `installed` client object | `http://127.0.0.1:47835/api/auth/google/callback` |
+| Google | Desktop client ID or Google’s downloaded `installed` client object | `http://127.0.0.1:47835/api/auth/google/callback` |
 | Notion | `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET` | `http://127.0.0.1:47835/api/integrations/notion/callback` |
 | Telegram | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Uses MTProto login |
 | GBrain | Selected MCP endpoint and its registration settings | `http://127.0.0.1:47835/api/integrations/mcp/oauth/callback` |

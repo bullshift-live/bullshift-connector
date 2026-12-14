@@ -37,13 +37,16 @@ export class GoogleProviderService {
     const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
     const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
     const redirectUri = process.env.GOOGLE_REDIRECT_URI?.trim();
-    if (!clientId || !clientSecret || !redirectUri)
+    if (!clientId || !redirectUri)
       throw new ServiceUnavailableException("Google OAuth is not configured");
     let uri: URL;
     try { uri = new URL(redirectUri); } catch { throw new ServiceUnavailableException("Invalid GOOGLE_REDIRECT_URI"); }
+    const loopback = uri.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(uri.hostname);
     if (uri.username || uri.password || uri.search || uri.hash ||
-      !(uri.protocol === "https:" || (uri.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(uri.hostname))))
+      !(uri.protocol === "https:" || loopback))
       throw new ServiceUnavailableException("GOOGLE_REDIRECT_URI requires HTTPS (HTTP is allowed only for localhost)");
+    if (!clientSecret && !(process.env.VM_BRIDGE_TOKEN && loopback))
+      throw new ServiceUnavailableException("Google OAuth is not configured");
     return { clientId, clientSecret, redirectUri };
   }
 
@@ -72,7 +75,8 @@ export class GoogleProviderService {
       const response = await fetch("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ code, code_verifier: verifier, client_id: config.clientId, client_secret: config.clientSecret,
+        body: new URLSearchParams({ code, code_verifier: verifier, client_id: config.clientId,
+          ...(config.clientSecret && { client_secret: config.clientSecret }),
           redirect_uri: config.redirectUri, grant_type: "authorization_code" }),
         redirect: "error", signal: AbortSignal.timeout(15000),
       });
@@ -107,7 +111,8 @@ export class GoogleProviderService {
       const response = await fetch("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, grant_type: "refresh_token",
+        body: new URLSearchParams({ client_id: clientId, ...(clientSecret && { client_secret: clientSecret }),
+          refresh_token: refreshToken, grant_type: "refresh_token",
           ...(write === "gmail" && { scope: GMAIL_READ_SCOPE }) }),
         redirect: "error",
         signal: AbortSignal.timeout(CALENDAR_REQUEST_TIMEOUT_MS),

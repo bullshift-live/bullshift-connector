@@ -209,12 +209,14 @@ def exercise(transport, first_boot):
             assert request("GET", "/api/integrations/notion")["configured"]
         else:
             # Only the second boot is guaranteed to use the new image during upgrades.
-            google = {"GOOGLE_CLIENT_ID": "smoke.apps.googleusercontent.com", "GOOGLE_CLIENT_SECRET": "smoke"}
+            google = {"GOOGLE_CLIENT_ID": "smoke.apps.googleusercontent.com"}
             request("POST", "/vm/google-default", {**google, "TELEGRAM_API_ID": "1"}, status=400)
             request("POST", "/vm/google-default", google)
             request("POST", "/vm/google-default", {**google, "GOOGLE_CLIENT_ID": "other.apps.googleusercontent.com"})
+            request("POST", "/vm/configure", {"GOOGLE_CLIENT_SECRET": "without-an-id"}, status=400)
             assert request("GET", "/api/integrations/notion")["configured"]
-            assert request("GET", "/api/integrations/google/gmail")["read_only"]
+            state = request("GET", "/api/integrations/google/gmail")
+            assert state["read_only"] and state["configured"]
             flow = request("POST", "/api/integrations/google/gmail/start", status=201)
             query = parse_qs(urlsplit(flow["authorization_url"]).query)
             assert query["client_id"] == [google["GOOGLE_CLIENT_ID"]]

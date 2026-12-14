@@ -1,13 +1,10 @@
 import QRCode from "qrcode";
-import { AppConfigService } from "../config/app-config.service";
-import { returnToWorkspace } from "../common/oauth-return";
 import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { AuthGuard } from "../auth/auth.guard";
 import type { PrincipalRequest } from "../auth/auth.types";
 import { RateLimitService } from "../common/rate-limit.service";
 import { oauthPage } from "../common/oauth-page";
-import { closeOAuthPopup } from "../common/oauth-popup";
 import { record } from "../common/validation";
 import { GoogleCalendarService } from "./google-calendar.service";
 import { GoogleOAuthService } from "./google-oauth.service";
@@ -18,7 +15,6 @@ export class GoogleController {
     private readonly oauth: GoogleOAuthService,
     private readonly limits: RateLimitService,
     private readonly calendarEvents: GoogleCalendarService,
-    private readonly config: AppConfigService,
   ) {}
 
   @Post("auth/google/link")
@@ -82,10 +78,8 @@ export class GoogleController {
       response.type("html").send(oauthPage("Bullshift sign-in", `<h1>Finish signing in to Bullshift</h1><p>Scan this QR code in your own Even companion app, or enter the one-time code below.</p>${qr}<p><strong>${code}</strong></p>`));
       return;
     }
-    if (returnToWorkspace(response, state, process.env.GOOGLE_REDIRECT_URI, this.config.corsOrigins)) return;
-    response.type("html").send(result.status === "ready"
-      ? oauthPage("Google", `<p>Authorization confirmed. Return to the app to finish connecting.</p>${closeOAuthPopup(response)}`)
-      : oauthPage("Google", "<p>Could not complete authorization. Return to the app and try again.</p>"));
+    // Desktop renders the loopback page. Only the authenticated result request may claim the grant.
+    response.json({ status: result.status });
   }
 
   @Post("auth/google/result")
