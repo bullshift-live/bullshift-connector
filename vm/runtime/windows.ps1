@@ -119,6 +119,19 @@ mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst 6fdf77245cf360cb487e5494178092f
 mingw-w64-ucrt-x86_64-zstd-1.6.0-1-any.pkg.tar.zst d3595d9ea9f2f8dc40c497c7386a4a666479833d9b46cc3a4ea8b70cf524e0e5 mingw-w64-zstd-1.6.0-1.src.tar.zst bin/libzstd.dll,share/licenses/zstd/
 '@
 
+# License texts supplied only in the matching source archives.
+$sourceNotices = @'
+mingw-w64-gmp-6.3.0-3.src.tar.zst b6c3b65a1d7139fd143b1bc5dd210e59cf5ec8b846692a044732bddfcfe24770 mingw-w64-gmp/gmp-6.3.0.tar.xz gmp-6.3.0/COPYING,gmp-6.3.0/COPYING.LESSERv3,gmp-6.3.0/COPYINGv3,gmp-6.3.0/COPYINGv2
+mingw-w64-gnutls-3.8.14-1.src.tar.zst 2e72998f38e4a41b4e46f8c74dc3129e888a38b5f7dd7fa1d3e96fbbbe62ac94 mingw-w64-gnutls/gnutls-3.8.14.tar.xz gnutls-3.8.14/COPYING,gnutls-3.8.14/COPYING.LESSERv2
+mingw-w64-gst-plugins-base-1.28.10-1.src.tar.zst 099060a119766d7c4e0ebc6a3def380f600cb3302794173b43086109bd04bd65 mingw-w64-gst-plugins-base/gst-plugins-base-1.28.10.tar.xz gst-plugins-base-1.28.10/COPYING
+mingw-w64-gstreamer-1.28.10-1.src.tar.zst 0212a254be77fec297feb34383577b40cf3bc7365b185feeb37e2c2998f3cc65 mingw-w64-gstreamer/gstreamer-1.28.10.tar.xz gstreamer-1.28.10/COPYING
+mingw-w64-libidn2-2.3.8-5.src.tar.zst 0d8c964fc0a203bd982070c736e0fad9ca53db409c95e215b907f8a384d2e3ec mingw-w64-libidn2/libidn2-2.3.8.tar.gz libidn2-2.3.8/COPYING,libidn2-2.3.8/COPYING.LESSERv3,libidn2-2.3.8/COPYING.unicode,libidn2-2.3.8/COPYINGv2
+mingw-w64-libssh-0.12.2-2.src.tar.zst e2c0bb2713326729e301333e6203dee061bfae4e36be02e04d774939dcea251a mingw-w64-libssh/libssh-0.12.2.tar.xz libssh-0.12.2/COPYING
+mingw-w64-nettle-4.0-1.src.tar.zst 453187e86139bce3c5b94542cc709ead7f523f0fc33ce4cc2b8fe9d5a9719cdd mingw-w64-nettle/nettle-4.0.tar.gz nettle-4.0/COPYING.LESSERv3,nettle-4.0/COPYINGv2,nettle-4.0/COPYINGv3
+mingw-w64-p11-kit-0.26.6-1.src.tar.zst 88422fd04de790924798e82133e56dc6731b29d785f4e694b7a086d50f7c6ae2 mingw-w64-p11-kit/p11-kit-0.26.6.tar.xz p11-kit-0.26.6/COPYING
+mingw-w64-snappy-1.3.1-1.src.tar.zst fd5151722f18a5ba30758d296c8e6ce0b9429c8f926229ba8e43297643add23e mingw-w64-snappy/snappy-1.3.1.tar.gz snappy-1.3.1/COPYING,snappy-1.3.1/COPYING.notestdata
+'@
+
 $mirror = 'https://repo.msys2.org/mingw'
 $sourceUrls = [Collections.Generic.HashSet[string]]::new()
 $staging = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
@@ -132,7 +145,7 @@ try {
         if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
             throw "MSYS2 package checksum mismatch: $package"
         }
-        $entries = $paths.Split(',') | ForEach-Object { "ucrt64/$_" }
+        $entries = @($paths.Split(',') | ForEach-Object { "ucrt64/$_" })
         & $tar -xf $archive -C $payload @entries
         if ($LASTEXITCODE -ne 0) {
             throw "Could not extract selected paths from $package"
@@ -142,6 +155,25 @@ try {
 
     $runtime = Join-Path $payload 'ucrt64'
     $notices = Join-Path $runtime 'share/licenses'
+    $sources = (New-Item -ItemType Directory -Path (Join-Path $staging 'source')).FullName
+    foreach ($line in ($sourceNotices -split '\r?\n')) {
+        $name, $checksum, $upstream, $paths = $line -split ' ', 4
+        $sourceArchive = Join-Path $sources $name
+        Invoke-WebRequest -MaximumRetryCount 3 -Uri "$mirror/sources/$name" -OutFile $sourceArchive
+        if ((Get-FileHash -LiteralPath $sourceArchive -Algorithm SHA256).Hash -ne $checksum) {
+            throw "MSYS2 source archive checksum mismatch: $name"
+        }
+        & $tar -xf $sourceArchive -C $staging $upstream
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not extract upstream archive from $name"
+        }
+        $entries = $paths.Split(',')
+        & $tar -xf (Join-Path $staging $upstream) -C $notices @entries
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not extract license texts from $name"
+        }
+    }
+
     $lock | Set-Content -LiteralPath (Join-Path $notices 'msys2-packages.txt')
     $sourceUrls | Sort-Object | Set-Content -LiteralPath (Join-Path $notices 'source-archives.txt')
 
@@ -157,11 +189,12 @@ try {
     }
 
     if ($SourceDirectory) {
-        $sources = (New-Item -ItemType Directory -Path (Join-Path $staging 'source')).FullName
         foreach ($url in ($sourceUrls | Sort-Object)) {
             $name = $url.Split('/')[-1]
             $sourceArchive = Join-Path $sources $name
-            Invoke-WebRequest -MaximumRetryCount 3 -Uri $url -OutFile $sourceArchive
+            if (!(Test-Path -LiteralPath $sourceArchive)) {
+                Invoke-WebRequest -MaximumRetryCount 3 -Uri $url -OutFile $sourceArchive
+            }
             & $tar -tf $sourceArchive | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw "Could not read MSYS2 source archive: $name"

@@ -96,30 +96,25 @@ def bundle(path, target, inherited=()):
     for command, name in loads:
         if command == "LC_RPATH":
             continue
-        if command == "LC_ID_DYLIB":
-            changes.extend(("-id", f"@loader_path/{target.name}"))
+        original = resolve(name, path, search)
+        if system_library(str(original)):
+            replacement = str(original)
         else:
-            original = resolve(name, path, search)
-            if system_library(str(original)):
-                replacement = str(original)
-            else:
-                dependency = bundle(original, runtime / "lib" / original.name, search)
-                replacement = f"@loader_path/{os.path.relpath(dependency, target.parent)}"
-            if replacement != name:
-                changes.extend(("-change", name, replacement))
+            dependency = bundle(original, runtime / "lib" / original.name, search)
+            replacement = f"@loader_path/{os.path.relpath(dependency, target.parent)}"
+        if replacement != name:
+            changes.extend(("-change", name, replacement))
     for name in rpaths:
         changes.extend(("-delete_rpath", name))
     if changes:
-        signature = subprocess.run(["codesign", "--display", target], capture_output=True)
-        if signature.returncode == 0:
-            run("codesign", "--remove-signature", target)
+        # Keep the existing signature allocation until codesign replaces it.
         run("install_name_tool", *changes, target)
     return target
 
 
 def copy_keg_notices(keg, directory):
     directory.mkdir(parents=True, exist_ok=True)
-    for base in (keg, keg / "share" / "doc"):
+    for base in (keg, keg / "share" / "doc", keg / "share" / "licenses"):
         entries = base.iterdir() if base == keg else base.rglob("*")
         for entry in entries:
             if not entry.is_file() or not entry.name.upper().startswith(
@@ -133,7 +128,21 @@ def copy_keg_notices(keg, directory):
 
 def fetch_sources(recipe, cache):
     env = dict(os.environ, HOMEBREW_CACHE=str(cache), HOMEBREW_NO_AUTO_UPDATE="1")
-    subprocess.run(["brew", "fetch", "--build-from-source", "--retry", recipe], env=env, check=True)
+    # The CLI resolves formula names against the current catalog. Load the installed recipe directly.
+    code = """
+require "formulary"
+require "download_queue"
+formula = Formulary.from_path(ARGV.fetch(0))
+queue = Homebrew::DownloadQueue.new(retries: 3)
+begin
+  queue.enqueue(formula.resource)
+  formula.enqueue_resources_and_patches(download_queue: queue)
+  queue.fetch
+ensure
+  queue.shutdown
+end
+"""
+    subprocess.run(["brew", "ruby", "--", "-e", code, recipe], env=env, check=True)
     return cache / "downloads"
 
 
@@ -149,11 +158,15 @@ def verify_source(archive, sha):
 def firmware_notices(archive):
     with tarfile.open(archive, "r:xz") as source:
         prefix = source.next().name
-        for name in ("COPYING", "COPYING.LIB", "pc-bios/README", "roms/seabios/COPYING",
-                     "roms/seabios/COPYING.LESSER", "roms/ipxe/COPYING"):
-            output = runtime / "licenses" / "qemu" / name
+        notices = [f"{prefix}/{name}" for name in
+                   ("COPYING", "COPYING.LIB", "pc-bios/README", "roms/seabios/COPYING",
+                    "roms/seabios/COPYING.LESSER", "roms/ipxe/COPYING")]
+        notices.extend(member.name for member in source if member.isfile()
+                       and re.fullmatch(rf"{re.escape(prefix)}/roms/ipxe/COPYING\.[^/]+", member.name))
+        for name in notices:
+            output = runtime / "licenses" / "qemu" / Path(name).relative_to(prefix)
             output.parent.mkdir(parents=True, exist_ok=True)
-            with source.extractfile(f"{prefix}/{name}") as original, output.open("wb") as target:
+            with source.extractfile(name) as original, output.open("wb") as target:
                 shutil.copyfileobj(original, target)
 
 
@@ -182,7 +195,7 @@ if arch not in ("arm64", "x86_64") or run("sysctl", "-in", "sysctl.proc_translat
 cellar = Path(run("brew", "--cellar")).resolve(strict=True)
 identity = os.environ.get("MACOS_CODESIGN_IDENTITY") or "-"
 dylib_commands = {
-    "LC_ID_DYLIB", "LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB",
+    "LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB",
     "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB", "LC_LAZY_LOAD_DYLIB",
 }
 bundled = {}

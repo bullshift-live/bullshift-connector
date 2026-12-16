@@ -7,6 +7,7 @@ if [[ $(uname -m) != x86_64 ]] || [[ $(. /etc/os-release && printf '%s' "$VERSIO
 fi
 
 exec python3 - "$0" "$@" <<'PY'
+from functools import cache
 import os
 from pathlib import Path
 import re
@@ -40,6 +41,7 @@ def dependencies(elf):
             yield name, Path(path)
 
 
+@cache
 def package_owner(path):
     original = str(path)
     prefix = original.removeprefix("/usr")
