@@ -198,7 +198,21 @@ try {
     try {
         if (!$process.WaitForExit(30000)) {
             Write-Host "QEMU startup timeout: $($process.MainWindowTitle)"
-            $process.Modules | Select-Object -ExpandProperty ModuleName | Write-Host
+            # Report a native startup error even when the runner has no interactive desktop.
+            Add-Type -Namespace Runtime -Name Dialog -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr FindWindowEx(System.IntPtr parent, System.IntPtr previous, string cls, string name);
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessage(System.IntPtr window, int msg, int count, System.Text.StringBuilder text);
+'@
+            $child = [IntPtr]::Zero
+            $window = $process.MainWindowHandle
+            while ($window -and ($child = [Runtime.Dialog]::FindWindowEx($window, $child, 'Static', $null))) {
+                if ($child -eq [IntPtr]::Zero) { break }
+                $label = [Text.StringBuilder]::new(2048)
+                [void][Runtime.Dialog]::SendMessage($child, 13, $label.Capacity, $label)
+                Write-Host $label.ToString()
+            }
             $process.Kill()
             throw 'QEMU did not respond within 30 seconds.'
         }
