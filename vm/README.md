@@ -30,7 +30,7 @@ available through `/api/vm/hints/search`.
 
 ## CI releases
 
-The **Guest VM** workflow builds the x86-64 image and runs the two-boot smoke test on Ubuntu 24.04 for VM changes in pull requests to `dev` or `main`. A push to `main` with VM changes or a manual run on `main` publishes the checked image from `bullshift-live/bullshift-connector`.
+The **Guest VM** workflow builds one x86-64 Linux image on Ubuntu 24.04 for VM changes in pull requests to `dev` or `main`. It boots the same image on Linux, Apple silicon macOS and x86-64 Windows. macOS and Windows use QEMU software emulation. A push to `main` with VM changes or a manual run on `main` publishes the image from `bullshift-live/bullshift-connector` after all three host checks pass.
 
 Each release is tagged `v1.<run_number>.<run_attempt>` and contains `vmlinuz`, `initramfs.gz`, `rootfs.squashfs`, `SHA256SUMS` and `vm-release.json`. The manifest records the guest version, its versioned HTTPS download directory and each image file’s byte size and SHA-256 digest. The smoke test uses a disposable data disk. The workflow publishes only the listed release files.
 

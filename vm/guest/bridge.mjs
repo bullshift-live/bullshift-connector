@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
 import { open, readFile, rename, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -148,12 +149,20 @@ async function request({ method, path, account, body }) {
   return {status: response.status, body: result};
 }
 
-async function serve(port) {
-  const device = await open(port, "r+");
+async function serve(port, portable = port === "--portable") {
+  const device = portable ? undefined : await open(port, "r+");
+  // The virtio port allows one open. PID 1 passes the descriptor used for unlocking.
+  const input = portable ? createReadStream(null, { fd: 3, highWaterMark: 16384, autoClose: false })
+    : device.createReadStream({ highWaterMark: 16384, autoClose: false });
+  const output = portable ? createWriteStream(null, { fd: 3, autoClose: false }) : undefined;
+  const send = line => output ? new Promise((resolve, reject) => {
+    output.write(line + "\n", error => error ? reject(error) : resolve());
+  }) : device.writeFile(line + "\n");
   await start(await load());
-  console.log("BULLSHIFT_INTEGRATIONS_READY");
+  if (portable) await send("BULLSHIFT_INTEGRATIONS_READY");
+  else console.log("BULLSHIFT_INTEGRATIONS_READY");
   let parts = [], size = 0;
-  for await (const chunk of device.createReadStream({ highWaterMark: 16384, autoClose: false })) {
+  for await (const chunk of input) {
     let offset = 0;
     while (offset < chunk.length) {
       const end = chunk.indexOf(10, offset);
@@ -164,7 +173,9 @@ async function serve(port) {
       let id = null, reply = {status: 400, body: {message: "Invalid frame"}};
       if (size <= limit) {
         try {
-          const frame = JSON.parse(Buffer.concat(parts).toString());
+          const text = Buffer.concat(parts).toString();
+          if (portable && text === "BULLSHIFT_SHUTDOWN") return;
+          const frame = JSON.parse(text);
           if (typeof frame.id === "string" && frame.id.length <= 128) {
             id = frame.id;
             try { reply = await request(frame); } catch { reply = {status: 503, body: {message: "Local integration unavailable"}}; }
@@ -173,7 +184,7 @@ async function serve(port) {
       }
       let line = JSON.stringify({id, ...reply});
       if (Buffer.byteLength(line) > limit) line = JSON.stringify({id, status: 413, body: {message: "Result too large"}});
-      await device.writeFile(line + "\n");
+      await send(line);
       parts = []; size = 0; offset = end + 1;
     }
   }
