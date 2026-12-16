@@ -31,6 +31,7 @@ if ($SourceDirectory) {
 }
 
 # MSYS2 UCRT x64 packages and recursive PE imports for the Desktop guest.
+# SDL2 compatibility loads SDL3 dynamically even for a headless guest.
 # Format: package SHA256 corresponding-source-archive installed-paths
 $lock = @'
 mingw-w64-ucrt-x86_64-aom-3.15.3-1-any.pkg.tar.zst 0fcdc93058a9b937e4f4faa0d6b03aa901c2ef568f5bb68ed88bd9c05a7a33f7 mingw-w64-aom-3.15.3-1.src.tar.zst bin/libaom.dll,share/licenses/aom/
@@ -109,6 +110,7 @@ mingw-w64-ucrt-x86_64-qemu-common-11.1.4-1-any.pkg.tar.zst 962f8ec507c466ef7fb9f
 mingw-w64-ucrt-x86_64-rav1e-0.8.1-1-any.pkg.tar.zst 00a03a734f96f66405ad79bae2ffb1c5cf2b050ef90a4ffa508ddbfdb64c0fb1 mingw-w64-rav1e-0.8.1-1.src.tar.zst bin/librav1e.dll,share/licenses/rav1e/
 mingw-w64-ucrt-x86_64-sdl2-compat-2.32.76-1-any.pkg.tar.zst 680a43d259d4415856ea6798104d3da511038d34ff52dfafb09119882a4927f0 mingw-w64-sdl2-compat-2.32.76-1.src.tar.zst bin/SDL2.dll,share/licenses/sdl2-compat/
 mingw-w64-ucrt-x86_64-sdl2-image-2.8.12-3-any.pkg.tar.zst a1f0fef885b8b30c45796e1cfcfe77ba6778e33b32cbf082bcc41378977c11b1 mingw-w64-sdl2-image-2.8.12-3.src.tar.zst bin/SDL2_image.dll,share/licenses/SDL2_image/
+mingw-w64-ucrt-x86_64-sdl3-3.4.22-1-any.pkg.tar.zst 88f52d2cee6fd5aaa91a3389ba974e0fe089005d5f8bd36867997ca59f1cfa81 mingw-w64-sdl3-3.4.22-1.src.tar.zst bin/SDL3.dll,share/licenses/SDL3/
 mingw-w64-ucrt-x86_64-snappy-1.3.1-1-any.pkg.tar.zst a4037212ff1e8a4c12af0b7b5443d3abb46ca7e30849a45160db90add74b54c8 mingw-w64-snappy-1.3.1-1.src.tar.zst bin/libsnappy.dll
 mingw-w64-ucrt-x86_64-spice-0.16.0-7-any.pkg.tar.zst 35aa202c5862c24fbbbcfe6b824b2fe68790f0b730397189fea2eddcbf11cb0e mingw-w64-spice-0.16.0-7.src.tar.zst bin/libspice-server-1.dll,share/licenses/spice/
 mingw-w64-ucrt-x86_64-svt-av1-4.3.1-1-any.pkg.tar.zst ee06ad6b0d5bd4539ed7404fb2adb307e8323e50cb2387d33bb394268945335d mingw-w64-svt-av1-4.3.1-1.src.tar.zst bin/libSvtAv1Enc-4.dll,share/licenses/svt-av1/
@@ -200,20 +202,6 @@ try {
     try {
         if (!$process.WaitForExit(15000)) {
             Write-Host "QEMU startup timeout: $($process.MainWindowTitle)"
-            Add-Type -Namespace Runtime -Name Dialog -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("user32.dll")]
-public static extern System.IntPtr GetWindow(System.IntPtr parent, uint command);
-[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-public static extern System.IntPtr SendMessage(System.IntPtr window, int msg, int count, System.Text.StringBuilder text);
-'@
-            $window = $process.MainWindowHandle
-            if ($window -ne [IntPtr]::Zero) {
-                for ($child = [Runtime.Dialog]::GetWindow($window, 5); $child -ne [IntPtr]::Zero; $child = [Runtime.Dialog]::GetWindow($child, 2)) {
-                    $label = [Text.StringBuilder]::new(2048)
-                    [void][Runtime.Dialog]::SendMessage($child, 13, $label.Capacity, $label)
-                    Write-Host "QEMU: $label"
-                }
-            }
             $process.Kill()
             Write-Host $process.StandardError.ReadToEnd()
             throw 'QEMU did not respond within 30 seconds.'
