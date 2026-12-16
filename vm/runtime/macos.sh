@@ -175,7 +175,9 @@ def unpack_source(archive, url, sha):
                     url], check=True)
     verify_source(archive, sha)
     with tarfile.open(archive) as source:
-        source.extractall(archive.parent, filter="data")
+        # Firmware sources include an absolute X11 symlink. We use the shipped pc-bios files.
+        members = (item for item in source if "/roms/" not in item.name)
+        source.extractall(archive.parent, members=members, filter="data")
 
 
 def build_intel(work):

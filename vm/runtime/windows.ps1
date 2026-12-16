@@ -136,12 +136,18 @@ $mirror = 'https://repo.msys2.org/mingw'
 $sourceUrls = [Collections.Generic.HashSet[string]]::new()
 $staging = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
 $payload = (New-Item -ItemType Directory -Path (Join-Path $staging 'payload')).FullName
-$archive = Join-Path $staging 'package.tar.zst'
+function Get-RuntimeArchives([string] $Directory, [string[]] $Urls) {
+    Write-Host "Fetching $($Urls.Count) MSYS2 archives"
+    & curl.exe -fsSL --parallel --parallel-max 4 --retry 3 --max-time 300 --proto '=https' --remote-name-all --output-dir $Directory @Urls
+    if ($LASTEXITCODE -ne 0) { throw 'MSYS2 archive download failed' }
+}
 $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
 try {
+    $binaryUrls = $lock -split '\r?\n' | ForEach-Object { "$mirror/ucrt64/" + ($_ -split ' ')[0] }
+    Get-RuntimeArchives $staging $binaryUrls
     foreach ($line in ($lock -split '\r?\n')) {
         $package, $checksum, $source, $paths = $line -split ' ', 4
-        Invoke-WebRequest -MaximumRetryCount 3 -Uri "$mirror/ucrt64/$package" -OutFile $archive
+        $archive = Join-Path $staging $package
         if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
             throw "MSYS2 package checksum mismatch: $package"
         }
@@ -156,10 +162,12 @@ try {
     $runtime = Join-Path $payload 'ucrt64'
     $notices = Join-Path $runtime 'share/licenses'
     $sources = (New-Item -ItemType Directory -Path (Join-Path $staging 'source')).FullName
+    $noticeUrls = $sourceNotices -split '\r?\n' | ForEach-Object { "$mirror/sources/" + ($_ -split ' ')[0] }
+    $downloads = if ($SourceDirectory) { @($sourceUrls | Sort-Object) } else { $noticeUrls }
+    Get-RuntimeArchives $sources $downloads
     foreach ($line in ($sourceNotices -split '\r?\n')) {
         $name, $checksum, $upstream, $paths = $line -split ' ', 4
         $sourceArchive = Join-Path $sources $name
-        Invoke-WebRequest -MaximumRetryCount 3 -Uri "$mirror/sources/$name" -OutFile $sourceArchive
         if ((Get-FileHash -LiteralPath $sourceArchive -Algorithm SHA256).Hash -ne $checksum) {
             throw "MSYS2 source archive checksum mismatch: $name"
         }
@@ -192,14 +200,12 @@ try {
         foreach ($url in ($sourceUrls | Sort-Object)) {
             $name = $url.Split('/')[-1]
             $sourceArchive = Join-Path $sources $name
-            if (!(Test-Path -LiteralPath $sourceArchive)) {
-                Invoke-WebRequest -MaximumRetryCount 3 -Uri $url -OutFile $sourceArchive
-            }
             & $tar -tf $sourceArchive | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 throw "Could not read MSYS2 source archive: $name"
             }
         }
+        Copy-Item -LiteralPath $PSCommandPath -Destination $sources
         New-Item -ItemType Directory -Force -Path $SourceDirectory | Out-Null
         Get-ChildItem -LiteralPath $sources | Copy-Item -Recurse -Destination $SourceDirectory
     }
