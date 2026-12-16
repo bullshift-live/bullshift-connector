@@ -40,6 +40,7 @@ jobs:
       - name: Assemble Linux runtime
         if: runner.os == 'Linux'
         run: |
+          openssl pkey -pubin -in vm/runtime/public.pem -pubcheck -noout
           # Hosted runners carry older packages whose exact source versions have left the mirrors.
           docker run --rm -i -e GITHUB_REF -v "$PWD:/work" -w /work ubuntu:22.04 bash -eu <<'BUILD'
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list > /etc/apt/sources.list.d/sources.list
