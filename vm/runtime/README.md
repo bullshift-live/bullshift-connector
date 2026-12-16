@@ -25,6 +25,17 @@ alongside the binaries. The macOS builder ad-hoc signs relocated binaries by
 default. Apple notarization and Windows Authenticode require separate platform
 signing infrastructure.
 
+## Pull request checks
+
+A change to a host builder runs that host's tests. The macOS builder covers
+both Intel and Apple silicon. Shared packaging, workflow and portable smoke
+test changes cover all hosts. Documentation alone starts no VM.
+For mixed PRs, the planner compares Git tree entries for each target's inputs
+against successful job names from recent runs of this workflow on the same
+repository, branch and PR. A missing result triggers a fresh check. An explicit
+rerun of a package job still runs that job. Releases always build fresh packages
+and sources on all four hosts without reading PR results.
+
 ## Signing
 
 Only the publish job uses the `runtime-signing` environment. Restrict its

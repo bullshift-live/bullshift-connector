@@ -3,25 +3,48 @@ name: Desktop runtime
 on:
   pull_request:
     branches: [dev]
-    paths: ['vm/runtime/**', '.github/workflows/desktop-runtime.yml']
+    paths:
+      - 'vm/runtime/**'
+      - '!vm/runtime/**/*.md'
+      - 'vm/guest/smoke*.py'
+      - '.github/runtime_matrix.py'
+      - '.github/test_runtime_matrix.py'
+      - '.github/workflows/desktop-runtime.yml'
   push:
     branches: [main]
-    paths: ['vm/runtime/**', '.github/workflows/desktop-runtime.yml']
+    paths: ['vm/runtime/**', '!vm/runtime/**/*.md', '.github/workflows/desktop-runtime.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: python3 -B .github/test_runtime_matrix.py
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/runtime_matrix.py >> "$GITHUB_OUTPUT"
+
   package:
+    name: ${{ matrix.check }}
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { host: ubuntu-22.04, target: linux-x64 }
-          - { host: windows-2025, target: win32-x64 }
-          - { host: macos-15, target: darwin-arm64 }
-          - { host: macos-15-intel, target: darwin-x64 }
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 75
     env:
@@ -69,7 +92,9 @@ jobs:
             ninja --version
             python3 -m pip install setuptools==80.9.0 wheel==0.45.1
           fi
-          bash vm/runtime/macos.sh "$PWD/runtime" "$PWD/source"
+          args=("$PWD/runtime")
+          if [[ $GITHUB_REF == refs/heads/main ]]; then args+=("$PWD/source"); fi
+          bash vm/runtime/macos.sh "${args[@]}"
       - name: Package and relocate
         run: |
           python vm/runtime/package.py runtime "$TARGET" out
