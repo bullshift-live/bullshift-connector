@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 ACCOUNT = "99000000-0000-4000-8000-000000000001"
 READY = "BULLSHIFT_INTEGRATIONS_READY"
@@ -192,6 +193,9 @@ def exercise(transport, first_boot):
         request("GET", "/api/integrations/telegram")
         assert not request("GET", "/api/integrations/mcp/connections")["connections"]
         meeting = "99000000-0000-4000-8000-000000000002"
+        if not first_boot:
+            assert request("POST", "/api/vm/hints/context", {"meeting_id": meeting, "question": "agenda"}, status=201) == []
+            assert request("POST", "/api/vm/hints/memory", {"question": "agenda"}, status=201) == []
         archive = "/api/vm/hints/archive"
         if first_boot:
             request("POST", archive, {"id": ACCOUNT, "meeting_id": meeting, "hint": "local smoke hint"}, status=201)
@@ -206,12 +210,30 @@ def exercise(transport, first_boot):
             request("POST", "/vm/configure", {"TELEGRAM_API_ID": "invalid", "TELEGRAM_API_HASH": "bad"}, status=400)
             request("POST", "/vm/configure", {"NOTION_CLIENT_ID": "smoke", "NOTION_CLIENT_SECRET": "smoke"})
             assert request("GET", "/api/integrations/notion")["configured"]
+        else:
+            # Only the second boot is guaranteed to use the new image during upgrades.
+            google = {"GOOGLE_CLIENT_ID": "smoke.apps.googleusercontent.com"}
+            request("POST", "/vm/google-default", {**google, "TELEGRAM_API_ID": "1"}, status=400)
+            request("POST", "/vm/google-default", google)
+            request("POST", "/vm/google-default", {**google, "GOOGLE_CLIENT_ID": "other.apps.googleusercontent.com"})
+            request("POST", "/vm/configure", {"GOOGLE_CLIENT_SECRET": "without-an-id"}, status=400)
+            assert request("GET", "/api/integrations/notion")["configured"]
+            state = request("GET", "/api/integrations/google/gmail")
+            assert state["read_only"] and state["configured"]
+            flow = request("POST", "/api/integrations/google/gmail/start", status=201)
+            query = parse_qs(urlsplit(flow["authorization_url"]).query)
+            assert query["client_id"] == [google["GOOGLE_CLIENT_ID"]]
+            assert query["code_challenge_method"] == ["S256"]
+            scopes = set(query["scope"][0].split()) - {"openid", "email", "profile"}
+            assert scopes == {"https://www.googleapis.com/auth/gmail.readonly"}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path, default=Path(__file__).with_name("dist"), nargs="?")
-    parser.add_argument("--benchmark", action="store_true", help="measure cold boot, five-minute idle RSS and SQL search")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--previous-image", type=Path, help="initialize the data disk with a previous release")
+    mode.add_argument("--benchmark", action="store_true", help="measure cold boot, five-minute idle RSS and SQL search")
     parser.add_argument("--accel", choices=("kvm", "tcg", "kvm:tcg"), default="kvm:tcg")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
@@ -219,7 +241,7 @@ def main():
         with (directory / "data").open("xb") as disk:
             disk.truncate(1024**3)
         subprocess.run(["mkfs.ext4", "-q", "-F", "-L", "BULLSHIFT_DATA", str(directory / "data")], check=True)
-        boot(args.image, directory, True, benchmark=args.benchmark, accel=args.accel)
+        boot(args.previous_image or args.image, directory, True, benchmark=args.benchmark, accel=args.accel)
         if not args.benchmark:
             boot(args.image, directory, False, accel=args.accel)
             print("Guest cold boot, private API, app configuration, reboot persistence and shutdown passed.")

@@ -4,9 +4,9 @@ const { createRequire, isBuiltin } = require('node:module');
 const { basename, dirname, join, relative, resolve } = require('node:path');
 
 const output = resolve(process.argv[2]);
-const fromBackend = createRequire(resolve('package.json'));
-const esbuild = fromBackend('esbuild');
-const lock = fromBackend('./package-lock.json').packages;
+const fromService = createRequire(resolve('package.json'));
+const esbuild = fromService('esbuild');
+const lock = fromService('./package-lock.json').packages;
 
 function copy(source, filter) {
   const destination = join(output, source);
@@ -28,10 +28,6 @@ function includePackage(name, importer = '', optional = false) {
         if (name === '@prisma/client' && file.startsWith('runtime/')) {
           return file === 'runtime/library.js';
         }
-        if (name === 'prisma') {
-          return file !== 'prisma-client' && file !== 'build/public' && !/^build\/query_(compiler|engine)_bg\./.test(file);
-        }
-        if (name === '@prisma/engines' && basename(file).startsWith('libquery_engine-')) return false;
         return true;
       });
       for (const dependency of Object.keys(metadata.dependencies ?? {})) {
@@ -45,7 +41,7 @@ function includePackage(name, importer = '', optional = false) {
     }
     if (!directory || directory === '.') break;
   }
-  assert(optional, `Missing runtime dependency ${name} imported from ${importer || 'backend'}`);
+  assert(optional, `Missing runtime dependency ${name} imported from ${importer || 'service'}`);
 }
 
 // Trace the compiled entry point, then copy original files to preserve Nest metadata and __dirname.
@@ -64,15 +60,14 @@ for (const [file, { imports }] of Object.entries(metafile.inputs)) {
   copy(file);
   for (const dependency of imports) {
     if (!dependency.external || isBuiltin(dependency.path)) continue;
-    // The encoder references ts-node only when __filename is a TypeScript source file.
-    if (file === 'dist/assistant/speaker-encoder-worker.js' && dependency.path === 'ts-node/register') continue;
     const components = dependency.path.split('/');
     const name = components.slice(0, dependency.path.startsWith('@') ? 2 : 1).join('/');
     includePackage(name);
   }
 }
 
-includePackage('prisma');
+// Nest loads its default HTTP adapter by name during NestFactory.create().
+includePackage('@nestjs/platform-express');
 const client = 'node_modules/.prisma/client';
 const engine = readdirSync(client).find(file => /^libquery_engine-.*\.so\.node$/.test(file));
 assert(engine, 'Prisma generated client is missing its native query engine');

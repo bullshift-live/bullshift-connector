@@ -1,5 +1,9 @@
 # Bullshift Connector
 
+Bullshift Desktop runs its local integration service and PostgreSQL search index in an isolated Linux guest. Desktop manages the guest image and keeps the data disk across updates. See the [guest build and verification instructions](vm/README.md).
+
+## Paired echo preview
+
 Bullshift Connector runs on a computer you control and accepts a private echo from a paired Bullshift Desktop. The connector opens an outbound connection to the account relay. Both applications verify their peer inside this connection.
 
 ## Set up on the same computer

@@ -1,0 +1,13 @@
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!prisma/
+!prisma/**
+!src/
+!src/**
+!scripts/
+!scripts/extract-knowledge.py
+**/.env*
+**/*.pem
+**/*.key
