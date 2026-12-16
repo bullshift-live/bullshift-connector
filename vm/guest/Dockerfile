@@ -2,7 +2,7 @@ FROM alpine:3.22 AS kernel
 RUN apk add --no-cache linux-virt kmod && mkdir /boot-files && \
     cp /boot/vmlinuz-virt /boot-files/vmlinuz && \
     version=$(ls /lib/modules) && \
-    for module in squashfs virtio_blk virtio_net virtio_console ext4 nf_tables nft_ct nf_conntrack dm_crypt xts; do modprobe -S "$version" --show-depends "$module" || exit 1; done > /tmp/modules && \
+    for module in squashfs virtio_blk virtio_net virtio_console ext4 nf_tables nft_ct nf_conntrack dm_crypt; do modprobe -S "$version" --show-depends "$module" || exit 1; done > /tmp/modules && \
     awk '$1 == "insmod" {print $2}' /tmp/modules | while read -r module; do \
       mkdir -p "/boot-files$(dirname "$module")" && cp "$module" "/boot-files$module" || exit 1; \
     done && depmod -b /boot-files "$version"

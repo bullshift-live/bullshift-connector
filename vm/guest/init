@@ -81,7 +81,6 @@ if "$portable"; then
     find_port
     exec 3<>"$port"
     modprobe dm_crypt
-    modprobe xts
     fresh=false
     if ! cryptsetup isLuks --type luks2 "$disk"; then
         "$initialize"

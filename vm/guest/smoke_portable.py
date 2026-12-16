@@ -23,7 +23,7 @@ def boot(image, disk, key, *, first_boot, accel):
     root_path = str(image / "rootfs.squashfs").replace(",", ",,")
     command = [
         "qemu-system-x86_64", "-no-user-config", "-nodefaults", "-machine", f"pc,accel={accel}",
-        "-smp", "2", "-m", "768", "-display", "none", "-monitor", "none", "-serial", "null", "-no-reboot",
+        "-smp", "2", "-m", "768", "-display", "none", "-monitor", "none", "-serial", "file:" + str(disk.parent / "guest-boot.log"), "-no-reboot",
         "-nic", "user,model=virtio-net-pci,ipv6=off,restrict=on", "-kernel", str(image / "vmlinuz"),
         "-initrd", str(image / "initramfs.gz"), "-append", kernel_args,
         "-drive", f"file={disk_path},format=raw,if=virtio",
@@ -64,6 +64,11 @@ def boot(image, disk, key, *, first_boot, accel):
             assert request("GET", archive + "?meeting_id=" + MEETING)[0]["hint"] == HINT
             send(b"BULLSHIFT_SHUTDOWN")
             assert vm.wait(timeout=45) == 0
+        except Exception:
+            log = disk.parent / "guest-boot.log"
+            if log.exists():
+                print(log.read_bytes().replace(key, b"[redacted]")[-1800:].decode(errors="replace"))
+            raise
         finally:
             if vm.poll() is None:
                 vm.kill()

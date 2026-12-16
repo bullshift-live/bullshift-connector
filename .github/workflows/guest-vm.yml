@@ -29,12 +29,13 @@ jobs:
       - name: Install smoke test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs acl
       - name: Build and verify guest image
         run: vm/guest/build.sh
       - name: Boot and exercise guest
         run: |
           accel=tcg
+          if [[ -c /dev/kvm && ! -w /dev/kvm ]]; then sudo setfacl -m "u:$USER:rw" /dev/kvm; fi
           if [[ -r /dev/kvm && -w /dev/kvm ]]; then
             accel=kvm:tcg
           fi
