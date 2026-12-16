@@ -1,6 +1,7 @@
 """Exercise the portable guest transport and encrypted disk using synthetic data."""
 import argparse
 import json
+import os
 from pathlib import Path
 from queue import Queue
 import secrets
@@ -18,16 +19,26 @@ def boot(image, disk, key, *, first_boot, accel):
     kernel_args = "console=ttyS0 panic=1 bullshift.portable=1"
     if first_boot:
         kernel_args += " bullshift.initialize=1"
-    # QEMU drive options escape commas by doubling them, including in Windows paths.
-    disk_path = str(disk).replace(",", ",,")
-    root_path = str(image / "rootfs.squashfs").replace(",", ",,")
+    # Match the Desktop block backends, including platform-specific file locking.
+    data = {"driver": "file", "filename": str(disk)}
+    if os.name != "nt":
+        data["locking"] = "on"
+    root = {"driver": "file", "filename": str(image / "rootfs.squashfs"), "read-only": True}
+    acceleration = []
+    for mode in accel.split(":"):
+        acceleration.extend(["-accel", "tcg,tb-size=96" if mode == "tcg" else mode])
+    if accel == "tcg":
+        acceleration.extend(["-cpu", "max"])
     command = [
-        "qemu-system-x86_64", "-no-user-config", "-nodefaults", "-machine", f"pc,accel={accel}",
-        *([] if accel != "tcg" else ["-cpu", "max"]), "-smp", "2", "-m", "768", "-display", "none", "-monitor", "none", "-serial", "file:" + str(disk.parent / "guest-boot.log"), "-no-reboot",
+        "qemu-system-x86_64", "-no-user-config", "-nodefaults", "-machine", "pc", *acceleration,
+        "-smp", "2", "-m", "768", "-display", "none", "-monitor", "none",
+        "-serial", "file:" + str(disk.parent / "guest-boot.log"), "-no-reboot",
         "-nic", "user,model=virtio-net-pci,ipv6=off,restrict=on", "-kernel", str(image / "vmlinuz"),
         "-initrd", str(image / "initramfs.gz"), "-append", kernel_args,
-        "-drive", f"file={disk_path},format=raw,if=virtio",
-        "-drive", f"file={root_path},format=raw,if=virtio,readonly=on",
+        "-blockdev", json.dumps({"driver": "raw", "node-name": "data", "file": data}),
+        "-device", "virtio-blk-pci,drive=data",
+        "-blockdev", json.dumps({"driver": "raw", "node-name": "rootfs", "read-only": True, "file": root}),
+        "-device", "virtio-blk-pci,drive=rootfs",
         "-device", "virtio-balloon-pci,free-page-reporting=on", "-chardev", "stdio,id=api,signal=off",
         "-device", "virtio-serial-pci", "-device", "virtserialport,chardev=api,name=bullshift.integrations",
     ]
