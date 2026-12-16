@@ -26,21 +26,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
-      - name: Install smoke test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs acl
       - name: Build and verify guest image
         run: vm/guest/build.sh
-      - name: Boot and exercise guest
-        run: |
-          accel=tcg
-          if [[ -c /dev/kvm && ! -w /dev/kvm ]]; then sudo setfacl -m "u:$USER:rw" /dev/kvm; fi
-          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
-            accel=kvm:tcg
-          fi
-          python3 vm/guest/smoke.py --accel "$accel"
-          python3 vm/guest/smoke_portable.py vm/guest/dist --accel "$accel"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: guest-vm
@@ -53,7 +40,7 @@ jobs:
           compression-level: 0
           overwrite: true
 
-  portable-smoke:
+  smoke:
     name: Guest smoke on ${{ matrix.host }}
     needs: build
     runs-on: ${{ matrix.host }}
@@ -61,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [macos-15, windows-2025]
+        host: [ubuntu-24.04, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -70,6 +57,21 @@ jobs:
         with:
           name: guest-vm
           path: vm/guest/dist
+      - name: Install smoke test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs acl
+      - name: Boot and exercise guest
+        if: runner.os == 'Linux'
+        run: |
+          accel=tcg
+          if [[ -c /dev/kvm && ! -w /dev/kvm ]]; then sudo setfacl -m "u:$USER:rw" /dev/kvm; fi
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            accel=kvm:tcg
+          fi
+          python3 vm/guest/smoke.py --accel "$accel"
+          python3 vm/guest/smoke_portable.py vm/guest/dist --accel "$accel"
       - name: Boot and exercise guest on macOS
         if: runner.os == 'macOS'
         run: |
@@ -89,7 +91,7 @@ jobs:
       github.repository == 'bullshift-live/bullshift-connector' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: portable-smoke
+    needs: smoke
     runs-on: ubuntu-24.04
     permissions:
       contents: write

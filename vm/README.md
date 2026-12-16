@@ -1,6 +1,6 @@
 # Linux guest for Bullshift Desktop
 
-Bullshift Desktop runs the private integrations in an x86-64 Linux guest with two virtual CPUs and a 768 MiB guest RAM limit. PostgreSQL 17 and pgvector use a separate ext4 disk in the Desktop profile. The read-only system disk is SquashFS. The small initramfs mounts it before starting PostgreSQL and the integration service. Rebuilding the guest preserves the separate data disk. Desktop handles disk encryption on the host. Recent builds wrap new data disks in LUKS-encrypted qcow2 and can migrate a stopped legacy disk. The guest still sees ext4. Legacy disks, retained originals and the disposable smoke-test disk are plaintext.
+Bullshift Desktop runs the private integrations in an x86-64 Linux guest with two virtual CPUs and a 768 MiB guest RAM limit. PostgreSQL 17 and pgvector use a separate ext4 disk in the Desktop profile. The read-only system disk is SquashFS. The small initramfs mounts it before starting PostgreSQL and the integration service. Rebuilding the guest preserves the separate data disk. On Linux, Desktop wraps new data disks in LUKS-encrypted qcow2 and can migrate a stopped legacy disk. On macOS and Windows the guest opens LUKS2 on a separate raw disk using a key sent once over the private virtio port. The host wraps the key with the OS key store. The guest still sees ext4. Legacy disks, retained originals and the disposable smoke-test disk are plaintext.
 
 ## Build and run
 

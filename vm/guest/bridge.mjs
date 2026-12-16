@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { read, createWriteStream } from "node:fs";
+import { promisify } from "node:util";
 import { open, readFile, rename, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -149,10 +150,22 @@ async function request({ method, path, account, body }) {
   return {status: response.status, body: result};
 }
 
-async function serve(port, portable = port === "--portable") {
+// Do not queue another blocking virtio read while processing the shutdown command.
+async function* portableInput() {
+  const receive = promisify(read);
+  while (true) {
+    const buffer = Buffer.allocUnsafe(16384);
+    const { bytesRead } = await receive(3, buffer, 0, buffer.length, null);
+    if (!bytesRead) return;
+    yield buffer.subarray(0, bytesRead);
+  }
+}
+
+async function serve(port) {
+  const portable = port === "--portable";
   const device = portable ? undefined : await open(port, "r+");
   // The virtio port allows one open. PID 1 passes the descriptor used for unlocking.
-  const input = portable ? createReadStream(null, { fd: 3, highWaterMark: 16384, autoClose: false })
+  const input = portable ? portableInput()
     : device.createReadStream({ highWaterMark: 16384, autoClose: false });
   const output = portable ? createWriteStream(null, { fd: 3, autoClose: false }) : undefined;
   const send = line => output ? new Promise((resolve, reject) => {
