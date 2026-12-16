@@ -40,14 +40,15 @@ jobs:
       - name: Assemble Linux runtime
         if: runner.os == 'Linux'
         run: |
-          for suite in jammy jammy-updates jammy-security; do
-            mirror=https://archive.ubuntu.com/ubuntu
-            if [[ $suite == jammy-security ]]; then mirror=https://security.ubuntu.com/ubuntu; fi
-            printf 'deb-src %s %s main restricted universe multiverse\n' "$mirror" "$suite"
-          done | sudo tee /etc/apt/sources.list.d/bullshift-runtime-sources.list >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils patchelf ipxe-qemu seabios
-          bash vm/runtime/linux.sh "$PWD/runtime" "$PWD/source"
+          # Hosted runners carry older packages whose exact source versions have left the mirrors.
+          docker run --rm -i -v "$PWD:/work" -w /work ubuntu:22.04 bash -eu <<'BUILD'
+          sed -n 's/^deb /deb-src /p' /etc/apt/sources.list > /etc/apt/sources.list.d/sources.list
+          apt-get update
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get -y upgrade
+          apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils patchelf ipxe-qemu seabios python3
+          bash vm/runtime/linux.sh /work/runtime /work/source
+          BUILD
       - name: Assemble Windows runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -55,11 +56,12 @@ jobs:
       - name: Assemble macOS runtime
         if: runner.os == 'macOS'
         run: |
-          if [[ $TARGET == darwin-x64 ]]; then
-            brew install glib pixman libslirp ninja pkgconf python@3.14
-            export PATH="$(brew --prefix python@3.14)/libexec/bin:$PATH"
-          else
+          if [[ $TARGET == darwin-arm64 ]]; then
             brew install qemu
+          else
+            # Intel bottles have been retired. Use the runner's installed libraries.
+            pkg-config --modversion glib-2.0 pixman-1
+            ninja --version
           fi
           bash vm/runtime/macos.sh "$PWD/runtime" "$PWD/source"
       - name: Package and relocate
@@ -75,7 +77,7 @@ jobs:
           for file in vmlinuz initramfs.gz rootfs.squashfs; do
             curl --fail --location --retry 3 -o "$file" "https://github.com/bullshift-live/bullshift-connector/releases/download/v1.8.1/$file"
           done
-          sha256sum --check ../vm/runtime/guest.sha256
+          if [[ $RUNNER_OS == macOS ]]; then shasum -a 256 -c ../vm/runtime/guest.sha256; else sha256sum --check ../vm/runtime/guest.sha256; fi
           cd ..
           python vm/guest/smoke_portable.py guest --runtime 'relocated runtime' --accel tcg
       - name: Package corresponding sources

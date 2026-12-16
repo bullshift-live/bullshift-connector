@@ -170,22 +170,56 @@ def firmware_notices(archive):
                 shutil.copyfileobj(original, target)
 
 
-def build_intel(work):
-    version = "11.1.4"
-    archive = work / f"qemu-{version}.tar.xz"
+def unpack_source(archive, url, sha):
     subprocess.run(["curl", "--fail", "--location", "--retry", "3", "--output", archive,
-                    f"https://download.qemu.org/{archive.name}"], check=True)
-    verify_source(archive, "2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458")
-    with tarfile.open(archive, "r:xz") as source:
-        source.extractall(work, filter="data")
-    tree = work / f"qemu-{version}"
+                    url], check=True)
+    verify_source(archive, sha)
+    with tarfile.open(archive) as source:
+        source.extractall(archive.parent, filter="data")
+
+
+def build_intel(work):
+    tree = work / "qemu-11.1.4"
+    archive = work / f"{tree.name}.tar.xz"
+    unpack_source(archive, f"https://download.qemu.org/{archive.name}",
+                  "2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458")
+
+    slirp = work / "libslirp-v4.9.8"
+    slirp_archive = work / f"{slirp.name}.tar.gz"
+    unpack_source(slirp_archive,
+                  f"https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.8/{slirp_archive.name}",
+                  "8e6419aba575d9b35a188ae3c1f2c4ba5140469100823561122bd890e5b94bae")
+    meson_wheel, = (tree / "python" / "wheels").glob("meson-*.whl")
+    meson_dir = work / "meson-wheel"
+    subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps",
+                    "--target", meson_dir, meson_wheel], check=True)
+    meson = [sys.executable, "-m", "mesonbuild.mesonmain"]
+    slirp_build = work / "slirp-build"
+    slirp_prefix = work / "slirp-install"
+    meson_env = dict(os.environ, PYTHONPATH=str(meson_dir))
+    subprocess.run([*meson, "setup", slirp_build, slirp, "--prefix", slirp_prefix,
+                    "--libdir", "lib", "--default-library", "static", "--buildtype", "release"],
+                   env=meson_env, check=True)
+    subprocess.run([*meson, "install", "-C", slirp_build], env=meson_env, check=True)
+    pkg_path = [str(slirp_prefix / "lib" / "pkgconfig")]
+    if os.environ.get("PKG_CONFIG_PATH"):
+        pkg_path.append(os.environ["PKG_CONFIG_PATH"])
+    build_env = dict(os.environ, PKG_CONFIG_PATH=os.pathsep.join(pkg_path))
+    slirp_notices = runtime / "licenses" / "libslirp"
+    slirp_notices.mkdir(parents=True)
+    for notice in ("COPYRIGHT", "LICENSE"):
+        shutil.copyfile(slirp / notice, slirp_notices / notice)
+    if sources is not None:
+        shutil.copyfile(slirp_archive, sources / slirp_archive.name)
+
     build = work / "build"
     build.mkdir()
     subprocess.run([tree / "configure", "--target-list=x86_64-softmmu", "--without-default-features",
                     "--enable-system", "--enable-tcg", "--enable-slirp", "--enable-pixman",
-                    "--disable-download", "--extra-ldflags=-Wl,-headerpad_max_install_names",
-                    f"--python={sys.executable}"], cwd=build, check=True)
-    subprocess.run(["make", f"-j{os.cpu_count() or 2}", "qemu-system-x86_64"], cwd=build, check=True)
+                    "--disable-download", "--extra-ldflags=-Wl,-headerpad_max_install_names -lresolv",
+                    f"--python={sys.executable}"], cwd=build, env=build_env, check=True)
+    subprocess.run(["make", f"-j{os.cpu_count() or 2}", "qemu-system-x86_64"],
+                   cwd=build, env=build_env, check=True)
     return build / "qemu-system-x86_64", tree / "pc-bios", archive
 
 
@@ -271,7 +305,7 @@ with ExitStack() as stack:
         "For public releases, publish the matching corresponding-source archive alongside "
         "this runtime and its installers. The archive is generated via the second argument "
         "to vm/runtime/macos.sh. It contains QEMU sources, its SeaBIOS and iPXE "
-        "firmware sources, the packaging script, and each bundled Homebrew formula's "
+        "firmware sources, libslirp source for Intel, the packaging script, and each bundled Homebrew formula's "
         "source downloads, build recipe and install receipt.\n"
     )
     if sources is not None:
