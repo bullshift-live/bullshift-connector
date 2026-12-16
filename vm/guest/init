@@ -5,6 +5,14 @@ export PATH=/usr/local/bin:/usr/libexec/postgresql17:/usr/sbin:/usr/bin:/sbin:/b
 export PGDATA=/data/postgres PGHOST=/run/postgresql
 exec </dev/ttyS0 >/dev/ttyS0 2>&1
 stty -echo
+portable=false
+initialize=false
+for argument in $(cat /proc/cmdline); do
+    case "$argument" in
+        bullshift.portable=1) portable=true ;;
+        bullshift.initialize=1) initialize=true ;;
+    esac
+done
 mount -t tmpfs -o mode=1777,size=96m tmpfs /tmp
 mount -t tmpfs -o mode=755,size=16m tmpfs /run
 mkdir -p /run/postgresql
@@ -31,7 +39,24 @@ shutdown_guest() {
     cd /
     sync
     umount /data
+    if "$portable"; then
+        cryptsetup close bullshift-data
+    fi
     poweroff -f
+}
+
+find_port() {
+    for i in $(seq 1 50); do
+        for entry in /sys/class/virtio-ports/*; do
+            if [ -c "/dev/${entry##*/}" ] && [ "$(cat "$entry/name")" = bullshift.integrations ]; then
+                port=/dev/${entry##*/}
+                return
+            fi
+        done
+        sleep .1
+    done
+    echo 'Missing integration transport'
+    exit 1
 }
 trap shutdown_guest EXIT
 trap 'exit 1' TERM
@@ -50,8 +75,44 @@ for i in $(seq 1 50); do
     [ ! -b /dev/vda ] || break
     sleep .1
 done
-[ "$(blkid -s LABEL -o value /dev/vda)" = BULLSHIFT_DATA ]
-mount -t ext4 -o nodev,nosuid,noexec /dev/vda /data
+disk=/dev/vda
+if "$portable"; then
+    export DM_DISABLE_UDEV=1
+    find_port
+    exec 3<>"$port"
+    modprobe dm_crypt
+    fresh=false
+    if ! cryptsetup isLuks --type luks2 "$disk"; then
+        "$initialize"
+        # BusyBox cmp under emulation spends minutes comparing one byte at a time.
+        # Check every byte of the new 1 GiB disk in blocks before formatting it.
+        [ "$(cat /sys/class/block/vda/size)" = 2097152 ]
+        python3 -I - "$disk" 3>&- <<'PYTHON'
+import sys
+empty = bytes(1024 * 1024)
+with open(sys.argv[1], "rb") as disk:
+    for _ in range(1024):
+        if disk.read(len(empty)) != empty:
+            sys.exit("Refusing to initialize a nonempty or truncated disk")
+PYTHON
+        fresh=true
+    fi
+    printf 'BULLSHIFT_KEY_REQUIRED\n' >&3
+    IFS= read -r key <&3
+    [ "${#key}" -eq 64 ]
+    case "$key" in *[!0-9a-f]*) exit 1 ;; esac
+    if "$fresh"; then
+        printf '%s' "$key" | cryptsetup luksFormat --type luks2 --pbkdf pbkdf2 --batch-mode --key-file - "$disk" 3>&-
+    fi
+    printf '%s' "$key" | cryptsetup open --type luks2 --key-file - "$disk" bullshift-data 3>&-
+    unset key
+    disk=/dev/mapper/bullshift-data
+    if "$fresh"; then
+        mkfs.ext4 -q -L BULLSHIFT_DATA -E lazy_itable_init=0,lazy_journal_init=0 "$disk"
+    fi
+fi
+[ "$(blkid -s LABEL -o value "$disk")" = BULLSHIFT_DATA ]
+mount -t ext4 -o nodev,nosuid,noexec "$disk" /data
 if [ ! -f "$PGDATA/PG_VERSION" ]; then
     # A previous partial initialization or unknown contents require recovery.
     if [ -n "$(find /data -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)" ]; then
@@ -63,7 +124,7 @@ if [ ! -f "$PGDATA/PG_VERSION" ]; then
     su-exec postgres initdb --encoding=UTF8 --locale=C --auth-local=peer --auth-host=reject
 fi
 cd /tmp
-su-exec postgres pg_ctl -w -o "-c listen_addresses='' -c unix_socket_directories=$PGHOST" start
+su-exec postgres pg_ctl -w -o "-c listen_addresses='' -c unix_socket_directories=$PGHOST" start 3>&-
 if [ -z "$(su-exec postgres psql -XAt -d postgres -v ON_ERROR_STOP=1 -c "SELECT 1 FROM pg_database WHERE datname='bullshift'")" ]; then
     su-exec postgres createdb bullshift
 fi
@@ -84,13 +145,14 @@ chown bullshift /data/integrations
 export DATABASE_URL="postgresql://bullshift@localhost/bullshift?host=/run/postgresql"
 cd /app
 su-exec bullshift psql -Xq -d bullshift -v ON_ERROR_STOP=1 -1 -f /app/prisma/migrate.sql >/dev/null
-for entry in /sys/class/virtio-ports/*; do
-    if [ "$(cat "$entry/name")" = bullshift.integrations ]; then
-        port=/dev/${entry##*/}
-        break
-    fi
-done
-test -c "${port:?Missing integration transport}"
+if "$portable"; then
+    su-exec bullshift node /etc/bullshift/bridge.mjs --portable &
+    service_pid=$!
+    exec 3>&-
+    wait "$service_pid"
+    exit
+fi
+find_port
 chown bullshift "$port"
 chmod 600 "$port"
 # PID 1 shuts down on a lost transport as well as an explicit Desktop command.

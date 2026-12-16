@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { read, createWriteStream } from "node:fs";
+import { promisify } from "node:util";
 import { open, readFile, rename, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -40,7 +42,7 @@ async function start(settings) {
     NOTION_REDIRECT_URI: callback + "/api/integrations/notion/callback",
     MCP_OAUTH_REDIRECT_URI: callback + "/api/integrations/mcp/oauth/callback",
   } });
-  for (let attempt = 0; attempt < 120; attempt++) {
+  for (let attempt = 0; attempt < 480; attempt++) {
     if (child.exitCode !== null || child.signalCode) break;
     try {
       const ready = await fetch(api + "/api/ready", {
@@ -148,23 +150,49 @@ async function request({ method, path, account, body }) {
   return {status: response.status, body: result};
 }
 
+// Do not queue another blocking virtio read while processing the shutdown command.
+async function* portableInput() {
+  const receive = promisify(read);
+  while (true) {
+    const buffer = Buffer.allocUnsafe(16384);
+    const { bytesRead } = await receive(3, buffer, 0, buffer.length, null);
+    if (!bytesRead) return;
+    yield buffer.subarray(0, bytesRead);
+  }
+}
+
 async function serve(port) {
-  const device = await open(port, "r+");
+  const portable = port === "--portable";
+  const device = portable ? undefined : await open(port, "r+");
+  // The virtio port allows one open. PID 1 passes the descriptor used for unlocking.
+  const input = portable ? portableInput()
+    : device.createReadStream({ highWaterMark: 16384, autoClose: false });
+  const output = portable ? createWriteStream(null, { fd: 3, autoClose: false }) : undefined;
+  const send = line => output ? new Promise((resolve, reject) => {
+    output.write(line + "\n", error => error ? reject(error) : resolve());
+  }) : device.writeFile(line + "\n");
   await start(await load());
-  console.log("BULLSHIFT_INTEGRATIONS_READY");
+  if (portable) await send("BULLSHIFT_INTEGRATIONS_READY");
+  else console.log("BULLSHIFT_INTEGRATIONS_READY");
   let parts = [], size = 0;
-  for await (const chunk of device.createReadStream({ highWaterMark: 16384, autoClose: false })) {
+  for await (const chunk of input) {
     let offset = 0;
     while (offset < chunk.length) {
       const end = chunk.indexOf(10, offset);
       const part = chunk.subarray(offset, end < 0 ? chunk.length : end);
       size += part.length;
       if (size <= limit) parts.push(part);
-      if (end < 0) break;
+      if (end < 0) {
+        // Windows QEMU stdio can drop input when the virtio receive queue fills.
+        if (portable && size % 96 === 0) await send("BULLSHIFT_CONTINUE");
+        break;
+      }
       let id = null, reply = {status: 400, body: {message: "Invalid frame"}};
       if (size <= limit) {
         try {
-          const frame = JSON.parse(Buffer.concat(parts).toString());
+          const text = Buffer.concat(parts).toString();
+          if (portable && text === "BULLSHIFT_SHUTDOWN") return;
+          const frame = JSON.parse(text);
           if (typeof frame.id === "string" && frame.id.length <= 128) {
             id = frame.id;
             try { reply = await request(frame); } catch { reply = {status: 503, body: {message: "Local integration unavailable"}}; }
@@ -173,7 +201,7 @@ async function serve(port) {
       }
       let line = JSON.stringify({id, ...reply});
       if (Buffer.byteLength(line) > limit) line = JSON.stringify({id, status: 413, body: {message: "Result too large"}});
-      await device.writeFile(line + "\n");
+      await send(line);
       parts = []; size = 0; offset = end + 1;
     }
   }
