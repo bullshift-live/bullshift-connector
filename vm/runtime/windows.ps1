@@ -165,6 +165,7 @@ try {
     $noticeUrls = $sourceNotices -split '\r?\n' | ForEach-Object { "$mirror/sources/" + ($_ -split ' ')[0] }
     $downloads = if ($SourceDirectory) { @($sourceUrls | Sort-Object) } else { $noticeUrls }
     Get-RuntimeArchives $sources $downloads
+    Write-Host "Extracting notices"
     foreach ($line in ($sourceNotices -split '\r?\n')) {
         $name, $checksum, $upstream, $paths = $line -split ' ', 4
         $sourceArchive = Join-Path $sources $name
@@ -185,6 +186,7 @@ try {
     $lock | Set-Content -LiteralPath (Join-Path $notices 'msys2-packages.txt')
     $sourceUrls | Sort-Object | Set-Content -LiteralPath (Join-Path $notices 'source-archives.txt')
 
+    Write-Host "Checking QEMU with system PATH"
     $originalPath = $env:Path
     try {
         $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"

@@ -17,7 +17,8 @@ HINT = "portable smoke hint 56db6871-f23d-4c20-aeab-88dbbeac9487"
 
 
 def boot(image, disk, key, *, first_boot, accel, runtime):
-    kernel_args = "console=ttyS0 panic=1 bullshift.portable=1"
+    # Match Desktop on slow TCG hosts where the early IO-APIC timer probe can time out.
+    kernel_args = "console=ttyS0 panic=1 no_timer_check bullshift.portable=1"
     if first_boot:
         kernel_args += " bullshift.initialize=1"
     # Match the Desktop block backends, including platform-specific file locking.

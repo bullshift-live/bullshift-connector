@@ -6,7 +6,7 @@ on:
     paths: ['vm/**', '!vm/runtime/**', '.github/workflows/guest-vm.yml']
   push:
     branches: [main]
-    paths: ['vm/**', '!vm/runtime/**', '!vm/guest/smoke*.py', '.github/workflows/guest-vm.yml']
+    paths: ['vm/**', '!vm/runtime/**', '!vm/guest/smoke*.py']
   workflow_dispatch:
 
 permissions:
