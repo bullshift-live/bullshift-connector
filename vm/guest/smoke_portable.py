@@ -23,7 +23,7 @@ def boot(image, disk, key, *, first_boot, accel):
     root_path = str(image / "rootfs.squashfs").replace(",", ",,")
     command = [
         "qemu-system-x86_64", "-no-user-config", "-nodefaults", "-machine", f"pc,accel={accel}",
-        "-smp", "2", "-m", "768", "-display", "none", "-monitor", "none", "-serial", "file:" + str(disk.parent / "guest-boot.log"), "-no-reboot",
+        *([] if accel != "tcg" else ["-cpu", "max"]), "-smp", "2", "-m", "768", "-display", "none", "-monitor", "none", "-serial", "file:" + str(disk.parent / "guest-boot.log"), "-no-reboot",
         "-nic", "user,model=virtio-net-pci,ipv6=off,restrict=on", "-kernel", str(image / "vmlinuz"),
         "-initrd", str(image / "initramfs.gz"), "-append", kernel_args,
         "-drive", f"file={disk_path},format=raw,if=virtio",
@@ -49,7 +49,13 @@ def boot(image, disk, key, *, first_boot, accel):
             frame = {"id": "test", "account": ACCOUNT, "method": method, "path": path}
             if body is not None:
                 frame["body"] = body
-            send(json.dumps(frame).encode())
+            data = json.dumps(frame).encode()
+            while len(data) >= 96:
+                vm.stdin.write(data[:96])
+                vm.stdin.flush()
+                assert frames.get(timeout=45) == b"BULLSHIFT_CONTINUE\n", "Lost request chunk"
+                data = data[96:]
+            send(data)
             reply = json.loads(frames.get(timeout=45))
             assert reply["id"] == "test" and reply["status"] == (201 if method == "POST" else 200), reply
             return reply["body"]

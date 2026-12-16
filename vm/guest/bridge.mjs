@@ -42,7 +42,7 @@ async function start(settings) {
     NOTION_REDIRECT_URI: callback + "/api/integrations/notion/callback",
     MCP_OAUTH_REDIRECT_URI: callback + "/api/integrations/mcp/oauth/callback",
   } });
-  for (let attempt = 0; attempt < 120; attempt++) {
+  for (let attempt = 0; attempt < 480; attempt++) {
     if (child.exitCode !== null || child.signalCode) break;
     try {
       const ready = await fetch(api + "/api/ready", {
@@ -182,7 +182,11 @@ async function serve(port) {
       const part = chunk.subarray(offset, end < 0 ? chunk.length : end);
       size += part.length;
       if (size <= limit) parts.push(part);
-      if (end < 0) break;
+      if (end < 0) {
+        // Windows QEMU stdio can drop input when the virtio receive queue fills.
+        if (portable && size % 96 === 0) await send("BULLSHIFT_CONTINUE");
+        break;
+      }
       let id = null, reply = {status: 400, body: {message: "Invalid frame"}};
       if (size <= limit) {
         try {
