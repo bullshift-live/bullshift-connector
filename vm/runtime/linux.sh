@@ -128,7 +128,8 @@ def stage_runtime(stage):
 def smoke(stage):
     qemu = stage / "bin/qemu-system-x86_64"
     qemu_img = stage / "bin/qemu-img"
-    accelerators = command(qemu, "-accel", "help", env=clean_env, timeout=30).splitlines()
+    env = dict(clean_env, QEMU_MODULE_DIR=str(stage / "lib/x86_64-linux-gnu/qemu"))
+    accelerators = command(qemu, "-accel", "help", env=env, timeout=30).splitlines()
     if not {"kvm", "tcg"}.issubset(accelerators):
         sys.exit(f"QEMU must support KVM and TCG: {accelerators}")
     secret = "secret,id=runtime-smoke,data=synthetic-fixture"
@@ -137,7 +138,7 @@ def smoke(stage):
         subprocess.run(
             [qemu_img, "create", "--object", secret, "-f", "qcow2",
              "-o", "encrypt.format=luks,encrypt.key-secret=runtime-smoke", image, "16M"],
-            env=clean_env, check=True, timeout=30,
+            env=env, check=True, timeout=30,
         )
         for acceleration in (["-accel", "tcg,tb-size=96"], ["-accel", "kvm", "-accel", "tcg,tb-size=96"]):
             result = command(
@@ -148,7 +149,7 @@ def smoke(stage):
                 "-object", secret,
                 "-drive", f"if=virtio,format=qcow2,file={image},encrypt.key-secret=runtime-smoke",
                 "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
-                input='{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n', env=clean_env, timeout=30,
+                input='{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n', env=env, timeout=30,
             )
             if result.count('"return"') != 2 or '"error"' in result:
                 sys.exit(f"QEMU failed the launch check: {result}")

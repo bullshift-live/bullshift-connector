@@ -6,6 +6,7 @@ from pathlib import Path
 from queue import Queue
 import secrets
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 
@@ -46,7 +47,10 @@ def boot(image, disk, key, *, first_boot, accel, runtime):
         "-device", "virtio-balloon-pci,free-page-reporting=on", "-chardev", "stdio,id=api,signal=off",
         "-device", "virtio-serial-pci", "-device", "virtserialport,chardev=api,name=bullshift.integrations",
     ]
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
+    env = os.environ.copy()
+    if runtime and sys.platform == "linux":
+        env["QEMU_MODULE_DIR"] = str(runtime.resolve() / "lib/x86_64-linux-gnu/qemu")
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as vm:
         frames = Queue()
 
         def collect():

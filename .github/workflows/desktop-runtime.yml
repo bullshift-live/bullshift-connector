@@ -62,6 +62,7 @@ jobs:
             # Intel bottles have been retired. Use the runner's installed libraries.
             pkg-config --modversion glib-2.0 pixman-1
             ninja --version
+            python3 -m pip install setuptools==80.9.0 wheel==0.45.1
           fi
           bash vm/runtime/macos.sh "$PWD/runtime" "$PWD/source"
       - name: Package and relocate
