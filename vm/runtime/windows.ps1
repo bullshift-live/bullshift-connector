@@ -186,16 +186,27 @@ try {
     $lock | Set-Content -LiteralPath (Join-Path $notices 'msys2-packages.txt')
     $sourceUrls | Sort-Object | Set-Content -LiteralPath (Join-Path $notices 'source-archives.txt')
 
-    Write-Host "Checking QEMU with system PATH"
-    $originalPath = $env:Path
+    Write-Host "Checking QEMU from its own directory without third-party PATH entries"
+    $bin = Join-Path $runtime 'bin'
+    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $bin 'qemu-system-x86_64.exe'), '--version')
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.WorkingDirectory = $bin
+    $info.Environment.Clear()
+    $info.Environment['SystemRoot'] = $env:SystemRoot
+    $process = [Diagnostics.Process]::Start($info)
     try {
-        $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-        & (Join-Path $runtime 'bin/qemu-system-x86_64.exe') --version
-        if ($LASTEXITCODE -ne 0) {
-            throw 'The packaged QEMU does not start with the Windows system PATH.'
+        if (!$process.WaitForExit(30000)) {
+            Write-Host "QEMU startup timeout: $($process.MainWindowTitle)"
+            $process.Modules | Select-Object -ExpandProperty ModuleName | Write-Host
+            $process.Kill()
+            throw 'QEMU did not respond within 30 seconds.'
+        }
+        if ($process.ExitCode -ne 0) {
+            throw ('QEMU startup failed with exit code 0x{0:X8}' -f $process.ExitCode)
         }
     } finally {
-        $env:Path = $originalPath
+        $process.Dispose()
     }
 
     if ($SourceDirectory) {
