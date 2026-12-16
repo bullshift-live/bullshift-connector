@@ -12,7 +12,12 @@ on:
       - '.github/workflows/desktop-runtime.yml'
   push:
     branches: [main]
-    paths: ['vm/runtime/**', '!vm/runtime/**/*.md', '.github/workflows/desktop-runtime.yml']
+    paths:
+      - 'vm/runtime/**'
+      - '!vm/runtime/**/*.md'
+      - 'vm/guest/smoke*.py'
+      - '.github/runtime_matrix.py'
+      - '.github/workflows/desktop-runtime.yml'
   workflow_dispatch:
 
 permissions:
@@ -26,12 +31,15 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       targets: ${{ steps.plan.outputs.targets }}
+      previous: ${{ steps.plan.outputs.previous }}
+      commit: ${{ steps.plan.outputs.commit }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - run: python3 -B .github/test_runtime_matrix.py
+      - run: node --test vm/runtime/release.test.mjs
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -126,7 +134,7 @@ jobs:
           retention-days: 5
 
   publish:
-    needs: package
+    needs: [plan, package]
     if: github.repository == 'bullshift-live/bullshift-connector' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     environment: runtime-signing
@@ -141,6 +149,19 @@ jobs:
           pattern: runtime-*
           merge-multiple: true
           path: out
+      - name: Restore unchanged packages from the previous signed release
+        if: needs.plan.outputs.previous != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          BUILT: ${{ needs.plan.outputs.targets }}
+        run: |
+          node --input-type=module <<'JS'
+          import { restore } from "./vm/runtime/release.mjs"
+          const { PREVIOUS, COMMIT, BUILT } = process.env
+          restore(PREVIOUS, COMMIT, JSON.parse(BUILT).map(job => job.target))
+          JS
       - name: Verify and sign
         env:
           SIGNING_KEY: ${{ secrets.RUNTIME_SIGNING_KEY }}
@@ -152,4 +173,4 @@ jobs:
           version="1.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           gh release create "runtime-v$version" out/runtime-*.tar.gz out/source-*.tar out/runtime.json \
             --target "$GITHUB_SHA" --latest=false --title "Desktop runtime $version" \
-            --notes "Built from $GITHUB_SHA. Source archives correspond to the runtime archives for each platform."
+            --notes "Assembled at $GITHUB_SHA. Unchanged packages retain their matching source archives."

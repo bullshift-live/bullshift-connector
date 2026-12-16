@@ -33,8 +33,13 @@ test changes cover all hosts. Documentation alone starts no VM.
 For mixed PRs, the planner compares Git tree entries for each target's inputs
 against successful job names from recent runs of this workflow on the same
 repository, branch and PR. A missing result triggers a fresh check. An explicit
-rerun of a package job still runs that job. Releases always build fresh packages
-and sources on all four hosts without reading PR results.
+rerun of a package job still runs that job. A main push compares the tree to the most recent
+runtime release tag on its history. Hosts with unchanged inputs keep their
+binary and source archives from that release. The publish job checks the tag
+commit, Ed25519 signature and archive hashes before signing the complete set.
+Only releases with signed source digests can be reused. Failed releases leave pending changes eligible
+for the next build. Initial releases and manual runs build all hosts.
+PR binaries never enter a release.
 
 ## Signing
 
