@@ -15,7 +15,7 @@ MEETING = "99000000-0000-4000-8000-000000000002"
 HINT = "portable smoke hint 56db6871-f23d-4c20-aeab-88dbbeac9487"
 
 
-def boot(image, disk, key, *, first_boot, accel):
+def boot(image, disk, key, *, first_boot, accel, runtime):
     kernel_args = "console=ttyS0 panic=1 bullshift.portable=1"
     if first_boot:
         kernel_args += " bullshift.initialize=1"
@@ -29,8 +29,12 @@ def boot(image, disk, key, *, first_boot, accel):
         acceleration.extend(["-accel", "tcg,tb-size=96" if mode == "tcg" else mode])
     if accel == "tcg":
         acceleration.extend(["-cpu", "max"])
+    executable = "qemu-system-x86_64" + (".exe" if os.name == "nt" else "")
+    launcher = [executable] if runtime is None else [
+        str(runtime / "bin" / executable), "-L", str(runtime / "share" / "qemu"),
+    ]
     command = [
-        "qemu-system-x86_64", "-no-user-config", "-nodefaults", "-machine", "pc", *acceleration,
+        *launcher, "-no-user-config", "-nodefaults", "-machine", "pc", *acceleration,
         "-smp", "2", "-m", "768", "-display", "none", "-monitor", "none",
         "-serial", "file:" + str(disk.parent / "guest-boot.log"), "-no-reboot",
         "-nic", "user,model=virtio-net-pci,ipv6=off,restrict=on", "-kernel", str(image / "vmlinuz"),
@@ -106,15 +110,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--accel", choices=("kvm", "tcg", "kvm:tcg"), default="tcg")
+    parser.add_argument("--runtime", type=Path, help="test a relocatable runtime directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         disk = Path(work) / "data"
         with disk.open("xb") as image:
             image.truncate(1024**3)
         key = secrets.token_hex(32).encode()
-        boot(args.image, disk, key, first_boot=True, accel=args.accel)
+        boot(args.image, disk, key, first_boot=True, accel=args.accel, runtime=args.runtime)
         verify_encrypted(disk, key)
-        boot(args.image, disk, key, first_boot=False, accel=args.accel)
+        boot(args.image, disk, key, first_boot=False, accel=args.accel, runtime=args.runtime)
         print("Portable encrypted guest created, reopened and shut down using the private stdio transport.")
 
 
