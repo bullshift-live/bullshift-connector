@@ -43,7 +43,15 @@ recording start flag or price and scope terms. Memory searches rules by text.
 
 ## CI releases
 
-The **Guest VM** workflow builds one x86-64 Linux image on Ubuntu 24.04 for VM changes in pull requests to `dev` or `main`. It boots the same image on Linux, Apple silicon macOS and x86-64 Windows. macOS and Windows use QEMU software emulation. A push to `main` with VM changes or a manual run on `main` publishes the image from `bullshift-live/bullshift-connector` after all three host checks pass.
+The **Guest VM** workflow runs script checks and service tests against a
+disposable PostgreSQL 17 database with pgvector on PRs to `main`. The tests
+import compiled Nest modules. They do not build a VM image or boot QEMU.
+PRs and pushes to `dev` do not start Actions.
+
+After guest changes merge into `main`, CI builds one x86-64 Linux guest.
+Linux, Apple silicon macOS and x86-64 Windows boot the same artifact by ID.
+The publisher verifies its archive digest and image checksums after all three
+hosts pass. A manual run on `main` can also publish a guest.
 
 Each release is tagged `v1.<run_number>.<run_attempt>` and contains `vmlinuz`, `initramfs.gz`, `rootfs.squashfs`, `SHA256SUMS` and `vm-release.json`. The manifest records the guest version, its versioned HTTPS download directory and each image file’s byte size and SHA-256 digest. The smoke test uses a disposable data disk. The workflow publishes only the listed release files.
 

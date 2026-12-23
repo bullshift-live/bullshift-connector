@@ -2,11 +2,10 @@ name: Desktop runtime
 
 on:
   pull_request:
-    branches: [dev]
+    branches: [main]
     paths:
       - 'vm/runtime/**'
       - '!vm/runtime/**/*.md'
-      - 'vm/guest/smoke*.py'
       - '.github/runtime_matrix.py'
       - '.github/test_runtime_matrix.py'
       - '.github/workflows/desktop-runtime.yml'
@@ -15,19 +14,20 @@ on:
     paths:
       - 'vm/runtime/**'
       - '!vm/runtime/**/*.md'
-      - 'vm/guest/smoke*.py'
-      - '.github/runtime_matrix.py'
+      - '!vm/runtime/release.test.mjs'
       - '.github/workflows/desktop-runtime.yml'
   workflow_dispatch:
+
+# Serialize releases so the planner can see tags published by preceding runs.
+concurrency:
+  group: desktop-runtime-${{ github.ref }}
 
 permissions:
   contents: read
 
 jobs:
   plan:
-    permissions:
-      contents: read
-      actions: read
+    if: github.event_name == 'pull_request' || (github.repository == 'bullshift-live/bullshift-connector' && github.ref == 'refs/heads/main' && !github.event.deleted)
     runs-on: ubuntu-24.04
     outputs:
       targets: ${{ steps.plan.outputs.targets }}
@@ -36,19 +36,35 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
           persist-credentials: false
-      - run: python3 -B .github/test_runtime_matrix.py
-      - run: node --test vm/runtime/release.test.mjs
+      - name: Run runtime checks
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 -B .github/test_runtime_matrix.py
+          node --test vm/runtime/release.test.mjs
+          bash -n vm/runtime/linux.sh
+          bash -n vm/runtime/macos.sh
+          python3 -m py_compile vm/runtime/package.py
+      - name: Check Windows assembly script syntax
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            "$pwd/vm/runtime/windows.ps1", [ref]$tokens, [ref]$errors
+          ) | Out-Null
+          if ($errors) { throw ($errors -join "`n") }
+
       - id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: github.event_name != 'pull_request'
         run: python3 .github/runtime_matrix.py >> "$GITHUB_OUTPUT"
 
   package:
     name: ${{ matrix.check }}
     needs: plan
-    if: needs.plan.outputs.targets != '[]'
+    if: needs.plan.outputs.targets != '' && needs.plan.outputs.targets != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -73,22 +89,18 @@ jobs:
         run: |
           openssl pkey -pubin -in vm/runtime/public.pem -pubcheck -noout
           # Hosted runners carry older packages whose exact source versions have left the mirrors.
-          docker run --rm -i -e GITHUB_REF -v "$PWD:/work" -w /work ubuntu:22.04 bash -eu <<'BUILD'
+          docker run --rm -i -v "$PWD:/work" -w /work ubuntu:22.04 bash -eu <<'BUILD'
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list > /etc/apt/sources.list.d/sources.list
           apt-get update
           export DEBIAN_FRONTEND=noninteractive
           apt-get -y upgrade
           apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils patchelf ipxe-qemu seabios python3
-          args=(/work/runtime)
-          if [[ $GITHUB_REF == refs/heads/main ]]; then args+=(/work/source); fi
-          bash vm/runtime/linux.sh "${args[@]}"
+          bash vm/runtime/linux.sh /work/runtime /work/source
           BUILD
       - name: Assemble Windows runtime
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $sources = if ($env:GITHUB_REF -eq 'refs/heads/main') { "$pwd/source" }
-          ./vm/runtime/windows.ps1 "$pwd/runtime" $sources
+        run: ./vm/runtime/windows.ps1 "$pwd/runtime" "$pwd/source"
       - name: Assemble macOS runtime
         if: runner.os == 'macOS'
         run: |
@@ -100,9 +112,7 @@ jobs:
             ninja --version
             python3 -m pip install setuptools==80.9.0 wheel==0.45.1
           fi
-          args=("$PWD/runtime")
-          if [[ $GITHUB_REF == refs/heads/main ]]; then args+=("$PWD/source"); fi
-          bash vm/runtime/macos.sh "${args[@]}"
+          bash vm/runtime/macos.sh "$PWD/runtime" "$PWD/source"
       - name: Package and relocate
         run: |
           python vm/runtime/package.py runtime "$TARGET" out
@@ -120,7 +130,6 @@ jobs:
           cd ..
           python vm/guest/smoke_portable.py guest --runtime 'relocated runtime' --accel tcg
       - name: Package corresponding sources
-        if: github.ref == 'refs/heads/main'
         run: |
           tar -cf "out/source-$TARGET.tar" -C source .
           test "$(wc -c < "out/source-$TARGET.tar")" -lt 2147483648
@@ -135,7 +144,7 @@ jobs:
 
   publish:
     needs: [plan, package]
-    if: github.repository == 'bullshift-live/bullshift-connector' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.repository == 'bullshift-live/bullshift-connector' && github.ref == 'refs/heads/main' && needs.plan.outputs.targets != '' && needs.plan.outputs.targets != '[]'
     runs-on: ubuntu-24.04
     environment: runtime-signing
     permissions:
