@@ -2,12 +2,16 @@ name: Guest VM
 
 on:
   pull_request:
-    branches: [dev, main]
-    paths: ['vm/**', '!vm/runtime/**', '.github/workflows/guest-vm.yml']
+    branches: [dev]
+    paths: ['vm/**', '!vm/runtime/**', '!vm/**/*.md', '.github/workflows/guest-vm.yml', '.github/*verified_pr.py']
   push:
     branches: [main]
-    paths: ['vm/**', '!vm/runtime/**', '!vm/guest/smoke*.py']
+    paths: ['vm/**', '!vm/runtime/**', '!vm/**/*.md', '!vm/guest/smoke*.py']
   workflow_dispatch:
+
+concurrency:
+  group: guest-vm-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -21,14 +25,46 @@ jobs:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.verified.outputs.run }}
+      artifact: ${{ steps.verified.outputs.artifact || steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Test release matching
+        id: tree
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -B .github/test_verified_pr.py
+          if git diff --quiet "$HEAD_SHA" HEAD; then echo "same=true" >> "$GITHUB_OUTPUT"; fi
+      - name: PR merge tree equals head
+        if: steps.tree.outputs.same == 'true'
+        run: echo "This PR result can be reused for an identical tree."
+      - name: Find a guest verified on all three platforms
+        id: verified
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/verified_pr.py >> "$GITHUB_OUTPUT"
+      - name: Report verified guest
+        if: steps.verified.outputs.run != ''
+        run: echo "Reusing artifact ${{ steps.verified.outputs.artifact }} from run ${{ steps.verified.outputs.run }}" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.verified.outputs.run == ''
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
       - name: Build and verify guest image
+        if: steps.verified.outputs.run == ''
         run: vm/guest/build.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: upload
+        if: steps.verified.outputs.run == ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: guest-vm
           path: |
@@ -41,7 +77,8 @@ jobs:
           overwrite: true
 
   smoke:
-    name: Guest smoke on ${{ matrix.host }}
+    name: Guest smoke on ${{ matrix.host }} (artifact ${{ needs.build.outputs.artifact }})
+    if: needs.build.outputs.run == ''
     needs: build
     runs-on: ${{ matrix.host }}
     timeout-minutes: 20
@@ -55,7 +92,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: guest-vm
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
           path: vm/guest/dist
       - name: Install smoke test dependencies
         if: runner.os == 'Linux'
@@ -88,17 +126,35 @@ jobs:
 
   publish:
     if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      (needs.smoke.result == 'success' || (needs.smoke.result == 'skipped' && needs.build.outputs.run != '')) &&
       github.repository == 'bullshift-live/bullshift-connector' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: smoke
+    needs: [build, smoke]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: guest-vm
+      - name: Fetch the exact tested archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+          SOURCE_RUN: ${{ needs.build.outputs.run || github.run_id }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT"
+          gh api "$api" > "$RUNNER_TEMP/metadata.json"
+          digest=$(jq -er --arg run "$SOURCE_RUN" '
+            select(.name == "guest-vm" and .expired == false and (.workflow_run.id | tostring) == $run)
+            | .digest | capture("^sha256:(?<hash>[0-9a-f]{64})$").hash
+          ' "$RUNNER_TEMP/metadata.json")
+          gh api "$api/zip" > guest.zip
+          echo "$digest  guest.zip" | sha256sum -c -
+          # Read only fixed data files from the PR archive. Never execute its contents.
+          for file in vmlinuz initramfs.gz rootfs.squashfs SHA256SUMS; do
+            unzip -p guest.zip "$file" > "$file"
+          done
       - name: Verify release files and write Desktop manifest
         run: |
           sha256sum vmlinuz initramfs.gz rootfs.squashfs | cmp SHA256SUMS -
@@ -129,4 +185,4 @@ jobs:
           tag="v1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" vmlinuz initramfs.gz rootfs.squashfs SHA256SUMS vm-release.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
-            --title "Guest VM $tag" --notes "Guest VM built from $GITHUB_SHA."
+            --title "Guest VM $tag" --notes "Guest VM for $GITHUB_SHA. Verified artifact ${{ needs.build.outputs.artifact }} from run ${{ needs.build.outputs.run || github.run_id }}."
