@@ -11,6 +11,13 @@ export class KnowledgeImportController {
   constructor(private readonly imports: KnowledgeImportService, private readonly gbrain: KnowledgeGbrainService,
     private readonly limits: RateLimitService) {}
 
+  @Post("upload")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  upload(@Req() req: PrincipalRequest, @Body() input: unknown) {
+    return this.imports.upload(req.auth.userId, input);
+  }
+
   @Get("gbrain/search")
   @Header("Cache-Control", "no-store")
   search(@Req() req: PrincipalRequest, @Query("connection_id") connection: unknown, @Query("q") query: unknown) {

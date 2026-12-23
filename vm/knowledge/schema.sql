@@ -58,4 +58,29 @@ CREATE TABLE IF NOT EXISTS local_knowledge.hint (
   PRIMARY KEY (account_id, meeting_id, id)
 );
 CREATE INDEX IF NOT EXISTS hint_history ON local_knowledge.hint(account_id, meeting_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS local_knowledge.memory_thread (
+  account_id uuid NOT NULL,
+  id uuid NOT NULL,
+  first_turn_id uuid NOT NULL,
+  title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 110),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (account_id, id)
+);
+CREATE INDEX IF NOT EXISTS memory_thread_recent
+  ON local_knowledge.memory_thread(account_id, updated_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS local_knowledge.memory_turn (
+  account_id uuid NOT NULL,
+  thread_id uuid NOT NULL,
+  id uuid NOT NULL,
+  seq bigint GENERATED ALWAYS AS IDENTITY,
+  question text NOT NULL CHECK (char_length(question) BETWEEN 1 AND 512),
+  claims jsonb NOT NULL,
+  sources jsonb NOT NULL,
+  PRIMARY KEY (account_id, thread_id, id),
+  FOREIGN KEY (account_id, thread_id) REFERENCES local_knowledge.memory_thread(account_id, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS memory_turn_history
+  ON local_knowledge.memory_turn(account_id, thread_id, seq DESC);
 COMMIT;

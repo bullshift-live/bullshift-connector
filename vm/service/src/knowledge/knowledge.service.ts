@@ -1,9 +1,12 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
-import { type KnowledgeItem } from "@prisma/client";
-import { record, uuidField } from "../common/validation";
+import { BadRequestException, ConflictException, Injectable, NotFoundException, PayloadTooLargeException } from "@nestjs/common";
+import { Prisma, type KnowledgeItem } from "@prisma/client";
+import { record, stringField, uuidField } from "../common/validation";
 import { DatabaseService } from "../database/database.service";
+import { documentGrant } from "./knowledge-grants";
 
 const connectionAccess = { select: { status: true, userId: true } } as const;
+const responseBudget = 900 * 1024;
+const catalogPageSize = 500;
 
 function notionUrl(origin: string | null) {
   return origin?.startsWith("notion:") ? "https://www.notion.so/" + origin.split(":")[2].replaceAll("-", "") : undefined;
@@ -25,9 +28,22 @@ function view(item: KnowledgeItem) {
 export class KnowledgeService {
   constructor(private readonly db: DatabaseService) {}
 
-  async list(userId: string) {
-    const items = await this.db.knowledgeItem.findMany({ where: { userId }, include: { _count: { select: { passages: true } } }, orderBy: [{ createdAt: "desc" }, { id: "asc" }] });
-    return { items: items.map(item => ({ ...view(item), passage_count: item._count.passages })) };
+  async list(userId: string, rawCursor?: unknown) {
+    const cursor = rawCursor === undefined ? undefined : await this.item(userId, uuidField(rawCursor, "cursor"));
+    const rows = await this.db.knowledgeItem.findMany({ where: { userId }, include: { _count: { select: { passages: true } } },
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }], take: catalogPageSize + 1,
+      ...(cursor && { cursor: { id: cursor.id }, skip: 1 }),
+    });
+    const items: (ReturnType<typeof view> & { passage_count: number })[] = [];
+    let remaining = responseBudget;
+    for (const row of rows) {
+      const item = { ...view(row), passage_count: row._count.passages };
+      remaining -= Buffer.byteLength(JSON.stringify(item)) + 1;
+      if (remaining < 0 || items.length === catalogPageSize) break;
+      items.push(item);
+    }
+    if (rows.length && !items.length) throw new PayloadTooLargeException("Knowledge item exceeds the local response size");
+    return { items, ...(rows.length > items.length && { next_cursor: items.at(-1)!.id }) };
   }
 
   private async item(userId: string, rawId: string) {
@@ -40,7 +56,37 @@ export class KnowledgeService {
     const item = await this.item(userId, id);
     const passages = await this.db.knowledgePassage.findMany({ where: { itemId: item.id }, orderBy: { ordinal: "asc" },
       select: { ordinal:true, text:true, location:true, displayTranslations:true }, take: 12 });
-    return { ...view(item), passages: passages.map(({displayTranslations, ...passage}) => ({...passage, display_translations:displayTranslations})) };
+    const detail = { ...view(item), passages: passages.map(({displayTranslations, ...passage}) => ({...passage, display_translations:displayTranslations})) };
+    if (Buffer.byteLength(JSON.stringify(detail)) > responseBudget) throw new PayloadTooLargeException("Knowledge detail exceeds the local response size");
+    return detail;
+  }
+
+  async create(userId: string, input: unknown) {
+    const { kind, title: rawTitle, condition: rawCondition, date: rawDate, source_id: rawSource, ...extra } = record(input);
+    if (kind !== "rule" && kind !== "decision") throw new BadRequestException("Expected rule or decision");
+    if (Object.keys(extra).length || (kind === "rule" ? rawDate !== undefined || rawSource !== undefined : rawCondition !== undefined))
+      throw new BadRequestException("Unsupported fields for a local knowledge item");
+    const title = stringField(rawTitle, "title", 2000);
+    if (title.includes("\0")) throw new BadRequestException("Invalid field title");
+    const passages = { create: { ordinal: 0, text: title } };
+    if (kind === "rule") {
+      const condition = stringField(rawCondition, "condition", 16);
+      if (!["price", "scope", "start", "request"].includes(condition)) throw new BadRequestException("Invalid condition");
+      return view(await this.db.knowledgeItem.create({ data: { userId, kind, title, condition, passages } }));
+    }
+
+    const dateText = stringField(rawDate, "date", 10);
+    const date = new Date(`${dateText}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText) || !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== dateText || dateText.startsWith("0000"))
+      throw new BadRequestException("Invalid date");
+    const sourceId = uuidField(rawSource, "source_id");
+    return this.db.$transaction(async tx => {
+      const [source] = await tx.$queryRaw<{ id: string }[]>`SELECT source.id FROM knowledge_items source
+        WHERE source.user_id=${userId}::uuid AND source.id=${sourceId}::uuid AND source.enabled AND source.status='ready'
+          AND ${Prisma.raw(documentGrant("source"))} FOR SHARE OF source`;
+      if (!source) throw new BadRequestException("Unavailable decision source");
+      return view(await tx.knowledgeItem.create({ data: { userId, kind, title, date, sourceId, passages } }));
+    });
   }
 
   async toggle(userId: string, id: string, input: unknown) {

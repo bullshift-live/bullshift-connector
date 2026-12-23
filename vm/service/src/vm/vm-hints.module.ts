@@ -4,26 +4,25 @@ import type { PrincipalRequest } from "../auth/auth.types";
 import { record, stringField, uuidField } from "../common/validation";
 import { DatabaseService } from "../database/database.service";
 import { KnowledgeGbrainService } from "../knowledge/knowledge-gbrain.service";
+import { documentGrant } from "../knowledge/knowledge-grants";
 import { excerptAroundMatch, searchTerms } from "../knowledge/passage-search";
 import { McpModule } from "../mcp/mcp.module";
 
 type Source = { id: string; title: string; provider: string; connection_id: string | null; page_ref: string | null };
 
 // Keep the current grants shared by manual and automatic retrieval.
-const gmailGrant = `EXISTS (SELECT FROM "GmailMailbox" b WHERE b.id=k.gmail_mailbox_id
-    AND b."userId"=k.user_id AND NOT b.revoked AND b."knowledgeEnabled")`;
-const localKnowledgeGrants = `(k.origin_key LIKE 'notion:%' AND EXISTS (SELECT FROM notion_connections n WHERE n.user_id=k.user_id
-    AND n.workspace_id::text=split_part(k.origin_key,':',2)))
-  OR (k.origin_key LIKE 'drive:%' AND EXISTS (SELECT FROM vm_drive_grants g WHERE g.user_id=k.user_id
-    AND g.google_sub=split_part(k.origin_key,':',2)))`;
+const localKnowledgeGrants = `(${documentGrant("k")} OR k.kind='rule' OR (k.kind='decision' AND EXISTS (
+  SELECT FROM knowledge_items source WHERE source.id=k.source_id AND source.user_id=k.user_id AND source.enabled
+    AND source.status='ready' AND ${documentGrant("source")})))`;
+const knowledgeProvider = `CASE WHEN k.kind IN ('rule','decision') THEN k.kind ELSE split_part(k.origin_key,':',1) END`;
 const calendarFrom = `FROM meetings m JOIN google_connections g ON g.user_id=m.user_id
   WHERE m.user_id=$1::uuid AND g.sync_status<>'reauthorization_required' AND m.origin_key LIKE 'google:%'
     AND split_part(m.origin_key,':',2)=g.google_sub
     AND g.scopes ?| array['https://www.googleapis.com/auth/calendar.events.readonly','https://www.googleapis.com/auth/calendar.events.owned']`;
 const sources = `WITH sources AS (
-  SELECT k.id::text, k.title, split_part(k.origin_key,':',1) AS provider, k.connection_id, k.page_ref
+  SELECT k.id::text, k.title, ${knowledgeProvider} AS provider, k.connection_id, k.page_ref
   FROM knowledge_items k WHERE k.user_id=$1::uuid AND k.enabled AND k.status='ready' AND (
-    ${gmailGrant} OR ${localKnowledgeGrants}
+    ${localKnowledgeGrants}
     OR (k.kind='gbrain' AND EXISTS (SELECT FROM mcp_connections m WHERE m.user_id=k.user_id AND m.id=k.connection_id AND m.status='connected')))
   UNION ALL
   SELECT m.id::text, m.title, 'calendar', NULL, NULL ${calendarFrom}
@@ -110,11 +109,10 @@ export class VmHintsController {
 
     const { rows } = await this.db.query<{ id: string; title: string; provider: string; text: string }>(`
       WITH search_query AS (SELECT to_tsquery('simple',$2) AS q), candidates AS (
-        SELECT k.id,k.title,split_part(k.origin_key,':',1) AS provider,p.text,p.ordinal,
+        SELECT k.id,k.title,${knowledgeProvider} AS provider,p.text,p.ordinal,
           to_tsvector('simple',p.text) AS document,q
         FROM knowledge_passages p JOIN knowledge_items k ON k.id=p.item_id CROSS JOIN search_query
-        WHERE k.user_id=$1::uuid AND k.enabled AND k.status='ready' AND k.kind<>'gbrain'
-          AND ((k.origin_key LIKE 'gmail:%' AND ${gmailGrant}) OR ${localKnowledgeGrants})
+        WHERE k.user_id=$1::uuid AND k.enabled AND k.status='ready' AND ${localKnowledgeGrants}
           AND to_tsvector('simple',p.text) @@ q
         UNION ALL
         SELECT m.id,m.title,'calendar',concat_ws(' ',m.title,m.scheduled_at::text),0,
