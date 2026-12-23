@@ -1,14 +1,16 @@
 import { InFlight } from "../common/in-flight";
-import { ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { createHash } from "node:crypto";
 import { DatabaseService, type SqlExecutor } from "../database/database.service";
 import { record, stringField, uuidField } from "../common/validation";
-import { documentPassages, validateFile, type KnowledgeFile } from "./knowledge-file";
+import { documentPassages, KNOWLEDGE_BYTES, validateFile, type KnowledgeFile } from "./knowledge-file";
 import { KnowledgeGbrainService } from "./knowledge-gbrain.service";
 
 type Item = { id: string; kind: string; title: string; enabled: boolean; status: string; excerpt?: string };
 type Snapshot = { id: string; content_digest: string | null };
 type DriveGrant = { subject: string; origin: string; vmCredential?: string; initial?: Snapshot };
+type Upload = KnowledgeFile & { id: string; received: number; completing?: boolean; expires?: NodeJS.Timeout };
+const chunkBytes = 192 * 1024;
 
 async function checkIdentity(tx: SqlExecutor, userId: string, grant?: DriveGrant) {
   if (!grant) return;
@@ -26,9 +28,47 @@ async function checkIdentity(tx: SqlExecutor, userId: string, grant?: DriveGrant
 @Injectable()
 export class KnowledgeImportService {
   private readonly extracts = new InFlight<Awaited<ReturnType<typeof documentPassages>>>();
+  private readonly uploads = new Map<string, Upload>();
 
   constructor(private readonly db: DatabaseService,
     private readonly gbrain: KnowledgeGbrainService) {}
+
+  async upload(userId: string, input: unknown) {
+    const { id: rawId, offset, size, name, mime, data, ...extra } = record(input);
+    const id = uuidField(rawId, "id").toLowerCase();
+    const originalname = stringField(name, "name", 255);
+    const mimetype = stringField(mime, "mime", 127, 0) || "application/octet-stream";
+    if (Object.keys(extra).length || typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > KNOWLEDGE_BYTES ||
+        typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset >= size ||
+        typeof data !== "string" || !data.length || data.length > chunkBytes * 4 / 3) throw new BadRequestException("Invalid upload chunk");
+    const chunk = Buffer.from(data, "base64");
+    const received = offset + chunk.length;
+    if (!chunk.length || chunk.toString("base64") !== data || received > size) throw new BadRequestException("Invalid upload chunk");
+
+    let upload = this.uploads.get(userId);
+    if (!upload || (offset === 0 && upload.id !== id && !upload.completing)) {
+      if (offset !== 0) throw new ConflictException("Start the document upload again");
+      if (!upload && this.uploads.size >= 2) throw new ServiceUnavailableException("Document imports are busy. Try again shortly.");
+      validateFile({ originalname, mimetype, buffer: Buffer.alloc(0) });
+      clearTimeout(upload?.expires);
+      upload = { id, originalname, mimetype, buffer: Buffer.alloc(size), received: 0 };
+      this.uploads.set(userId, upload);
+    }
+    if (upload.completing || upload.id !== id || upload.received !== offset || upload.buffer.length !== size ||
+        upload.originalname !== originalname || upload.mimetype !== mimetype) throw new ConflictException("Upload chunk does not match the active document");
+
+    clearTimeout(upload.expires);
+    chunk.copy(upload.buffer, offset);
+    upload.received = received;
+    if (received < size) {
+      upload.expires = setTimeout(() => this.uploads.delete(userId), 60_000).unref();
+    } else {
+      upload.completing = true;
+      try { await this.document(userId, upload); }
+      finally { this.uploads.delete(userId); }
+    }
+    return { received };
+  }
 
   async selectedDriveDocument(userId: string, fileId: string, subject: string, download: () => Promise<KnowledgeFile>, vmCredential?: string) {
     const origin = `drive:${subject}:${fileId}`;

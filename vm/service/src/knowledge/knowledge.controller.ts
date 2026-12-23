@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Put, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
 import { AuthGuard } from "../auth/auth.guard";
 import type { PrincipalRequest } from "../auth/auth.types";
 import { KnowledgeService } from "./knowledge.service";
@@ -9,8 +9,13 @@ export class KnowledgeController {
   constructor(private readonly knowledge: KnowledgeService) {}
 
   @Get("knowledge")
-  list(@Req() req: PrincipalRequest) {
-    return this.knowledge.list(req.auth.userId);
+  list(@Req() req: PrincipalRequest, @Query("cursor") cursor: unknown) {
+    return this.knowledge.list(req.auth.userId, cursor);
+  }
+
+  @Post("knowledge")
+  create(@Req() req: PrincipalRequest, @Body() input: unknown) {
+    return this.knowledge.create(req.auth.userId, input);
   }
 
   @Get("knowledge/:id")

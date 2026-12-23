@@ -1,5 +1,6 @@
 """Exercise or benchmark the built guest using an empty disposable disk."""
 import argparse
+import base64
 import json
 from pathlib import Path
 import shutil
@@ -212,6 +213,23 @@ def exercise(transport, first_boot):
             assert request("GET", "/api/integrations/notion")["configured"]
         else:
             # Only the second boot is guaranteed to use the new image during upgrades.
+            document = b"Amber kestrel arrives Friday"
+            request("POST", "/api/knowledge/upload", {
+                "id": meeting, "offset": 0, "size": len(document), "name": "schedule.txt",
+                "mime": "text/plain", "data": base64.b64encode(document).decode(),
+            })
+            question = "Amber kestrel"
+            hits = request("POST", "/api/vm/hints/memory", {"question": question}, status=201)
+            assert hits[0]["provider"] == "upload"
+            assert request("GET", "/api/knowledge/" + hits[0]["id"])["title"] == "schedule.txt"
+            turns = "/api/memory/threads/" + meeting + "/turns"
+            request("POST", turns, {
+                "request_id": meeting, "question": question,
+                "claims": [{"text": "Friday", "citations": ["desktop:0"]}],
+                "sources": [{"id": "desktop:0", "kind": "upload", "title": "schedule.txt", "quote": hits[0]["excerpt"]}],
+            }, status=201)
+            assert request("GET", turns + "?limit=30")["turns"][0]["question"] == question
+            assert request("GET", "/api/memory/threads", account=meeting)["threads"] == []
             google = {"GOOGLE_CLIENT_ID": "smoke.apps.googleusercontent.com"}
             request("POST", "/vm/google-default", {**google, "TELEGRAM_API_ID": "1"}, status=400)
             request("POST", "/vm/google-default", google)

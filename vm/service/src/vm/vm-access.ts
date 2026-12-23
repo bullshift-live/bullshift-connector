@@ -7,6 +7,7 @@ const guestHandlers: Record<string, readonly string[]> = {
   ReadinessController: ["ready"],
   VmSessionController: ["session"],
   VmHintsController: ["list", "search", "context", "memory", "save", "history"],
+  VmMemoryController: ["list", "history", "save"],
   VmDriveController: ["status", "connect", "disconnect", "importFile"],
   GoogleController: ["link", "startMailbox", "gmailStatus", "updateMailboxKnowledge", "disconnectMailbox",
     "calendar", "calendarWrite", "callback", "result", "status", "live", "events", "selectCalendarEvent", "disconnect"],
@@ -18,8 +19,8 @@ const guestHandlers: Record<string, readonly string[]> = {
   NotionController: ["status", "start", "callback", "complete", "disconnect"],
   McpController: ["create", "list", "get", "remove", "callback"],
   MeetingMcpSourcesController: ["list", "replace"],
-  KnowledgeImportController: ["search", "page"],
-  KnowledgeController: ["list", "detail", "toggle", "selection", "replace"],
+  KnowledgeImportController: ["search", "page", "upload"],
+  KnowledgeController: ["list", "detail", "toggle", "selection", "replace", "create"],
 };
 
 export class VmAccessGuard implements CanActivate {

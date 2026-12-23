@@ -20,13 +20,26 @@ In the Desktop checkout, set `BULLSHIFT_VM_IMAGE_DIR` to that output directory. 
 For a private meeting hint, Desktop searches this guest and sends the question and up to three selected excerpts to the cloud generation endpoint. The cloud passes that input to the model. Desktop saves the returned hint in the guest archive. When the computer is off, the local index is unavailable.
 
 The Desktop live recording opt-in uses `POST /api/vm/hints/context` on the
-authenticated bridge. It searches indexed Gmail, Notion and Drive passages
-and scheduled Calendar entries for the current account in a single SQL query.
+authenticated bridge. It searches indexed Gmail, Notion, Drive and uploaded documents, scheduled
+Calendar entries, matching rules and supported decisions for the current account.
 Results include at most three distinct excerpts with local source metadata.
 It never calls a remote provider or reads Telegram. Desktop controls consent,
 checks the active recording, and only forwards the transcript excerpt and
 matching text to private hint generation. Manual single-source search remains
 available through `/api/vm/hints/search`.
+
+## Local Memory and Knowledge Base
+
+The guest stores Memory threads and cited answers on the data disk, scoped to
+the current account. Desktop sends a confirmed question and up to three
+matching excerpts to Bullshift for joint workspace search and generation.
+The guest stores the resulting snapshot, including any cloud citations.
+Disabling a document excludes it from future searches. Existing answers keep
+the citations that were shown when saved.
+
+Local Knowledge Base supports uploads, Drive imports, rules for everyone and
+decisions backed by an enabled local document. Automatic reminders use the
+recording start flag or price and scope terms. Memory searches rules by text.
 
 ## CI releases
 
