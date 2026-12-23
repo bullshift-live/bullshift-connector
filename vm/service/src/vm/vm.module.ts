@@ -21,6 +21,7 @@ import { TelegramReplyService } from "../telegram/telegram-reply.service";
 import { TelegramSessionStore } from "../telegram/telegram-session.store";
 import { VmDriveController } from "./vm-drive.controller";
 import { VmHintsModule } from "./vm-hints.module";
+import { VmMemoryController } from "./vm-memory.controller";
 import { VmTelegramSessionStore } from "./vm-telegram-session.store";
 import { VmSessionController } from "./vm-session.controller";
 
@@ -36,7 +37,7 @@ class VmAuthModule {}
 @Module({
   imports: [AppConfigModule, VmHintsModule, VmAuthModule, GlassesPreferencesModule, GoogleModule, KnowledgeModule, KnowledgeImportModule,
     McpModule, NotionModule],
-  controllers: [AccountTelegramController, TelegramReplyController, VmDriveController],
+  controllers: [AccountTelegramController, TelegramReplyController, VmDriveController, VmMemoryController],
   providers: [TelegramReplyService, { provide: TelegramSessionStore, useClass: VmTelegramSessionStore }, TelegramLiveInbox, TelegramLiveConnections,
     TelegramReadWorker, TelegramContextWorker, {
       provide: TelegramClientService,
