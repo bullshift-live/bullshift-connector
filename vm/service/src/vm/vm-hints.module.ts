@@ -51,14 +51,14 @@ function reminderConditions(question: string, atStart: boolean) {
 }
 
 function decisionEvidence(query: "q" | "k.q") {
-  return `SELECT p.text FROM knowledge_passages p WHERE p.item_id=k.source_id AND btrim(p.text)<>''
+  return `SELECT p.text FROM knowledge_passages p WHERE p.item_id=k.source_id AND to_tsvector('simple',p.text) @@ ${query}
     ORDER BY ts_rank_cd(to_tsvector('simple',p.text),${query}) DESC,p.ordinal LIMIT 1`;
 }
 
 function decisionExcerpt(statement: string, evidence: string | null, terms: string[]) {
   if (!evidence) return null;
   const available = excerptLimit - statement.length - 2;
-  const quote = excerptAroundMatch(evidence, terms, available) || excerptSlice(evidence, 0, available);
+  const quote = excerptAroundMatch(evidence, terms, available);
   return quote ? `${statement}\n\n${quote}` : null;
 }
 

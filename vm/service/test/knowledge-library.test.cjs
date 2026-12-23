@@ -77,8 +77,9 @@ test("VM library hints respect the account, enabled status and decision source",
     assert.equal((await context(owner, "?", true))[0].id, opening.id);
     assert.deepEqual(new Set((await context(owner, "Pricing requirements", true)).map(hit => hit.id)),
       new Set([opening.id, rule.id, scope.id]));
-    assert.equal((await context(owner, "Scope workshop")).find(hit => hit.id === decision.id).excerpt,
-      "Scope workshop agreed\n\n" + text);
+    assert.equal((await context(owner, "Scope workshop")).some(hit => hit.id === decision.id), false);
+    assert.deepEqual(await memory(owner, "Scope workshop"), []);
+    assert.deepEqual(await hints.search(principal(owner), { meeting_id: meetingId, source_id: decision.id, question: "Scope workshop" }), []);
     const sourceExcerpt = "Workshop scope includes design research.";
     await db.knowledgePassage.create({ data: { itemId: document.id, ordinal: 1, text: sourceExcerpt } });
     const expectedDecision = "Scope workshop agreed\n\n" + sourceExcerpt;
