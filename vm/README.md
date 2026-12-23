@@ -43,17 +43,15 @@ recording start flag or price and scope terms. Memory searches rules by text.
 
 ## CI releases
 
-The **Guest VM** workflow builds one x86-64 Linux image on Ubuntu for a PR to
-`dev`. It boots that artifact on Linux, Apple silicon macOS and x86-64 Windows.
-Every smoke job records the immutable artifact ID. Promotion to `main` looks up
-the last 50 successful PR runs of the same workflow. Reuse requires an identical
-Git tree, a merged same-repository PR to `dev`, a matching PR merge tree and
-three successful host jobs for the same unexpired artifact. The publisher checks
-the archive digest against GitHub and verifies the image checksums.
+The **Guest VM** workflow runs script checks and service tests against a
+disposable PostgreSQL 17 database with pgvector on PRs to `main`. The tests
+import compiled Nest modules. They do not build a VM image or boot QEMU.
+PRs and pushes to `dev` do not start Actions.
 
-Missing evidence or an expired artifact triggers a fresh build and all host
-checks. A manual run on `main` also forces a fresh build. An unexpected archive
-digest stops publication. Only the publisher has write access.
+After guest changes merge into `main`, CI builds one x86-64 Linux guest.
+Linux, Apple silicon macOS and x86-64 Windows boot the same artifact by ID.
+The publisher verifies its archive digest and image checksums after all three
+hosts pass. A manual run on `main` can also publish a guest.
 
 Each release is tagged `v1.<run_number>.<run_attempt>` and contains `vmlinuz`, `initramfs.gz`, `rootfs.squashfs`, `SHA256SUMS` and `vm-release.json`. The manifest records the guest version, its versioned HTTPS download directory and each image file’s byte size and SHA-256 digest. The smoke test uses a disposable data disk. The workflow publishes only the listed release files.
 

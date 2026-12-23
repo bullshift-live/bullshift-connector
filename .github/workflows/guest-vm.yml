@@ -2,11 +2,11 @@ name: Guest VM
 
 on:
   pull_request:
-    branches: [dev]
-    paths: ['vm/**', '!vm/runtime/**', '!vm/**/*.md', '.github/workflows/guest-vm.yml', '.github/*verified_pr.py']
+    branches: [main]
+    paths: ['vm/**', '!vm/runtime/**', '!vm/**/*.md', '.github/workflows/guest-vm.yml']
   push:
     branches: [main]
-    paths: ['vm/**', '!vm/runtime/**', '!vm/**/*.md', '!vm/guest/smoke*.py']
+    paths: ['vm/**', '!vm/runtime/**', '!vm/**/*.md', '!vm/service/test/**', '!vm/knowledge/search-*.sql']
   workflow_dispatch:
 
 concurrency:
@@ -21,49 +21,81 @@ defaults:
     shell: bash
 
 jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_DB: bullshift
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bullshift"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: vm/service/package-lock.json
+      - name: Check guest scripts
+        run: |
+          sh -n vm/guest/boot
+          sh -n vm/guest/init
+          sh -n vm/guest/build.sh
+          node --check vm/guest/bridge.mjs
+          node --check vm/guest/runtime.cjs
+          python3 -m py_compile vm/guest/smoke*.py
+      - name: Exercise guest schemas and migrations
+        env:
+          PGHOST: 127.0.0.1
+          PGDATABASE: bullshift
+          PGUSER: postgres
+          PGPASSWORD: fixture
+        run: |
+          psql -Xq -v ON_ERROR_STOP=1 -f vm/knowledge/schema.sql -f vm/knowledge/search-test.sql
+          psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE bullshift LOGIN PASSWORD 'guestfixture';
+          GRANT CREATE ON DATABASE bullshift TO bullshift;
+          GRANT CREATE ON SCHEMA public TO bullshift;
+          GRANT USAGE ON SCHEMA local_knowledge TO bullshift;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA local_knowledge TO bullshift;
+          GRANT USAGE ON ALL SEQUENCES IN SCHEMA local_knowledge TO bullshift;
+          SQL
+          export PGUSER=bullshift PGPASSWORD=guestfixture
+          psql -Xq -v ON_ERROR_STOP=1 -1 -f vm/service/prisma/migrate.sql
+          psql -Xq -v ON_ERROR_STOP=1 -f vm/service/test/schema.sql
+      - name: Type-check and run the service tests
+        working-directory: vm/service
+        env:
+          VM_TEST_DATABASE_URL: postgresql://bullshift:guestfixture@127.0.0.1:5432/bullshift
+        run: |
+          npm ci --no-audit --no-fund
+          # The test fixtures import the compiled Nest modules from dist.
+          npm run build
+          node --test --test-concurrency=1 test/*.test.cjs
+
   build:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    if: github.repository == 'bullshift-live/bullshift-connector' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
     outputs:
-      run: ${{ steps.verified.outputs.run }}
-      artifact: ${{ steps.verified.outputs.artifact || steps.upload.outputs.artifact-id }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          fetch-depth: 2
           persist-credentials: false
-      - name: Test release matching
-        id: tree
-        if: github.event_name == 'pull_request'
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 -B .github/test_verified_pr.py
-          if git diff --quiet "$HEAD_SHA" HEAD; then echo "same=true" >> "$GITHUB_OUTPUT"; fi
-      - name: PR merge tree equals head
-        if: steps.tree.outputs.same == 'true'
-        run: echo "This PR result can be reused for an identical tree."
-      - name: Find a guest verified on all three platforms
-        id: verified
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/verified_pr.py >> "$GITHUB_OUTPUT"
-      - name: Report verified guest
-        if: steps.verified.outputs.run != ''
-        run: echo "Reusing artifact ${{ steps.verified.outputs.artifact }} from run ${{ steps.verified.outputs.run }}" >> "$GITHUB_STEP_SUMMARY"
-      - if: steps.verified.outputs.run == ''
-        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
       - name: Build and verify guest image
-        if: steps.verified.outputs.run == ''
         run: vm/guest/build.sh
       - id: upload
-        if: steps.verified.outputs.run == ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: guest-vm
@@ -78,7 +110,6 @@ jobs:
 
   smoke:
     name: Guest smoke on ${{ matrix.host }} (artifact ${{ needs.build.outputs.artifact }})
-    if: needs.build.outputs.run == ''
     needs: build
     runs-on: ${{ matrix.host }}
     timeout-minutes: 20
@@ -126,8 +157,6 @@ jobs:
 
   publish:
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
-      (needs.smoke.result == 'success' || (needs.smoke.result == 'skipped' && needs.build.outputs.run != '')) &&
       github.repository == 'bullshift-live/bullshift-connector' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -141,7 +170,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: ${{ needs.build.outputs.artifact }}
-          SOURCE_RUN: ${{ needs.build.outputs.run || github.run_id }}
+          SOURCE_RUN: ${{ github.run_id }}
         run: |
           api="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT"
           gh api "$api" > "$RUNNER_TEMP/metadata.json"
@@ -151,7 +180,7 @@ jobs:
           ' "$RUNNER_TEMP/metadata.json")
           gh api "$api/zip" > guest.zip
           echo "$digest  guest.zip" | sha256sum -c -
-          # Read only fixed data files from the PR archive. Never execute its contents.
+          # Read only fixed data files from the tested archive. Never execute its contents.
           for file in vmlinuz initramfs.gz rootfs.squashfs SHA256SUMS; do
             unzip -p guest.zip "$file" > "$file"
           done
@@ -185,4 +214,4 @@ jobs:
           tag="v1.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           gh release create "$tag" vmlinuz initramfs.gz rootfs.squashfs SHA256SUMS vm-release.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
-            --title "Guest VM $tag" --notes "Guest VM for $GITHUB_SHA. Verified artifact ${{ needs.build.outputs.artifact }} from run ${{ needs.build.outputs.run || github.run_id }}."
+            --title "Guest VM $tag" --notes "Guest VM for $GITHUB_SHA. Verified artifact ${{ needs.build.outputs.artifact }} from run ${{ github.run_id }}."

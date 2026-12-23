@@ -2,7 +2,7 @@ name: Desktop runtime
 
 on:
   pull_request:
-    branches: [dev]
+    branches: [main]
     paths:
       - 'vm/runtime/**'
       - '!vm/runtime/**/*.md'
@@ -39,7 +39,7 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
           persist-credentials: false
       - name: Run runtime checks
-        if: github.event_name != 'push'
+        if: github.event_name == 'pull_request'
         run: |
           python3 -B .github/test_runtime_matrix.py
           node --test vm/runtime/release.test.mjs
@@ -47,7 +47,7 @@ jobs:
           bash -n vm/runtime/macos.sh
           python3 -m py_compile vm/runtime/package.py
       - name: Check Windows assembly script syntax
-        if: github.event_name != 'push'
+        if: github.event_name == 'pull_request'
         shell: pwsh
         run: |
           $tokens = $null

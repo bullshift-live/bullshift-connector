@@ -27,19 +27,20 @@ signing infrastructure.
 
 ## Pull request checks and releases
 
-PRs to `dev` check the planner, release logic and builder syntax. Native builds
-and boot checks run once on `main` for packaging changes. The planner compares
-inputs with the latest runtime release tag on the current history. Linux and
+PRs to `main` check the planner, release logic and builder syntax. A push to
+`main` with packaging changes runs native builds and boot checks. The planner
+compares inputs with the latest runtime release tag on the current history. Linux and
 Windows have individual builders. The macOS builder covers Intel and Apple
 silicon. Shared packaging changes, including the assembly commands embedded
 in the workflow, cover all hosts. Guest-only edits, including smoke tests,
 never rebuild QEMU.
 
-Hosts with unchanged inputs keep their
-binary and source archives from that release. The publish job checks the tag
+Hosts with unchanged inputs keep their binary and source archives from that
+release. The publish job checks the tag
 commit, Ed25519 signature and archive hashes before signing the complete set.
-Only releases with signed source digests can be reused. Failed releases leave pending changes eligible
-for the next build. Initial releases and manual runs build all hosts.
+Only releases with signed source digests can be reused. Failed releases leave
+pending changes eligible for the next build. Initial releases and emergency
+manual runs on `main` build all hosts.
 PR binaries never enter a release.
 
 ## Signing
