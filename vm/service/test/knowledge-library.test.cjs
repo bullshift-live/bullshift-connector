@@ -5,7 +5,15 @@ const { test } = require("node:test");
 const { DatabaseService } = require("../dist/database/database.service");
 const { KnowledgeImportService } = require("../dist/knowledge/knowledge-import.service");
 const { KnowledgeService } = require("../dist/knowledge/knowledge.service");
+const { excerptAroundMatch } = require("../dist/knowledge/passage-search");
 const { VmHintsController } = require("../dist/vm/vm-hints.module");
+
+test("excerpt windows preserve Unicode characters at both boundaries", () => {
+  const startsInsideEmoji = "a".repeat(10) + "😀" + "b".repeat(159) + "needle";
+  assert.equal(excerptAroundMatch(startsInsideEmoji, ["needle"]), "b".repeat(159) + "needle");
+  const endsInsideEmoji = "needle" + "a".repeat(693) + "😀";
+  assert.equal(excerptAroundMatch(endsInsideEmoji, ["needle"]), endsInsideEmoji.slice(0, 699));
+});
 
 test("document chunks are ordered, isolated by account and imported only after completion", async t => {
   const [owner, other, uploadId] = [randomUUID(), randomUUID(), randomUUID()];
@@ -38,7 +46,8 @@ test("VM library hints respect the account, enabled status and decision source",
   const knowledge = new KnowledgeService(db);
   const hints = new VmHintsController(db, {});
   const principal = id => ({ auth: { userId: id } });
-  const context = (id, question) => hints.context(principal(id), { meeting_id: meetingId, question });
+  const context = (id, question, start) => hints.context(principal(id), { meeting_id: meetingId, question, at_start: start });
+  const memory = (id, question) => hints.memory(principal(id), { question });
   try {
     await db.appUser.createMany({ data: [{ id: owner, name: "Owner" }, { id: other, name: "Other" }] });
     const text = "Meridian pavilion source excerpt";
@@ -49,18 +58,38 @@ test("VM library hints respect the account, enabled status and decision source",
     const { items: [document] } = await knowledge.list(owner);
     assert.equal(document.origin, "upload");
     assert.equal((await knowledge.detail(owner, document.id)).passages[0].text, text);
-    const rule = await knowledge.create(owner, { kind: "rule", title: "Budget floor applies", condition: "price" });
+    const rule = await knowledge.create(owner, { kind: "rule", title: "Minimum threshold applies", condition: "price" });
+    const request = await knowledge.create(owner, { kind: "rule", title: "Review the contract", condition: "request" });
+    const opening = await knowledge.create(owner, { kind: "rule", title: "Introduce your colleague", condition: "start" });
+    const scope = await knowledge.create(owner, { kind: "rule", title: "Ask about deadlines", condition: "scope" });
     const input = { kind: "decision", title: "Scope workshop agreed", date: "2026-02-28", source_id: document.id };
     await assert.rejects(knowledge.create(other, input), /Unavailable decision source/);
     await assert.rejects(knowledge.create(owner, { ...input, date: "2026-02-30" }), /Invalid date/);
     const decision = await knowledge.create(owner, input);
     assert.equal((await context(owner, "Meridian pavilion"))[0].provider, "upload");
-    assert.equal((await context(owner, "Budget floor"))[0].id, rule.id);
-    assert.equal((await context(owner, "Scope workshop"))[0].id, decision.id);
+    assert.equal((await context(owner, "What is the pricing?"))[0].id, rule.id);
+    assert.equal((await context(owner, "What are the requirements?"))[0].id, scope.id);
+    assert.deepEqual(await context(owner, "Minimum threshold"), []);
+    assert.deepEqual(await context(owner, "Review the contract"), []);
+    assert.equal((await memory(owner, "Review the contract"))[0].id, request.id);
+    assert.deepEqual(await context(owner, "?"), []);
+    assert.deepEqual(await context(owner, "?", "true"), []);
+    assert.equal((await context(owner, "?", true))[0].id, opening.id);
+    assert.deepEqual(new Set((await context(owner, "Pricing requirements", true)).map(hit => hit.id)),
+      new Set([opening.id, rule.id, scope.id]));
+    assert.equal((await context(owner, "Scope workshop")).find(hit => hit.id === decision.id).excerpt,
+      "Scope workshop agreed\n\n" + text);
+    const sourceExcerpt = "Workshop scope includes design research.";
+    await db.knowledgePassage.create({ data: { itemId: document.id, ordinal: 1, text: sourceExcerpt } });
+    const expectedDecision = "Scope workshop agreed\n\n" + sourceExcerpt;
+    assert.equal((await memory(owner, "Scope workshop")).find(hit => hit.id === decision.id).excerpt, expectedDecision);
+    assert.deepEqual(await hints.search(principal(owner), { meeting_id: meetingId, source_id: decision.id, question: "Scope workshop" }), [expectedDecision]);
     assert.deepEqual(await context(other, "Scope workshop"), []);
+    await knowledge.toggle(owner, scope.id, { enabled: false });
     await knowledge.toggle(owner, document.id, { enabled: false });
     assert.deepEqual(await context(owner, "Meridian pavilion"), []);
     assert.deepEqual(await context(owner, "Scope workshop"), []);
+    assert.deepEqual(await memory(owner, "Scope workshop"), []);
     assert.deepEqual(await hints.search(principal(owner), { meeting_id: meetingId, source_id: decision.id, question: "Scope workshop" }), []);
     await assert.rejects(knowledge.create(owner, input), /Unavailable decision source/);
   } finally {

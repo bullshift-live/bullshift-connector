@@ -101,6 +101,14 @@ test("the private bridge saves account-scoped Memory history and returns stable 
     assert.equal(earlier.next_before, null);
     assert.deepEqual(await (await api(list, owner)).json(), { threads: [latest.thread] });
     assert.deepEqual(await (await api(list, other)).json(), { threads: [] });
+    await db.query(`INSERT INTO local_knowledge.memory_thread (account_id,id,first_turn_id,title,updated_at)
+      SELECT $1::uuid,gen_random_uuid(),gen_random_uuid(),'Archive',now()-interval '1 day' FROM generate_series(1,100)`, [owners[0]]);
+    const page = await (await api(list, owner)).json();
+    assert.equal(page.threads.length, 100);
+    const last = await (await api(list + "?cursor=" + page.next_cursor, owner)).json();
+    assert.equal(last.threads.length, 1);
+    assert.equal(last.next_cursor, undefined);
+    assert.ok(!page.threads.some(row => row.id === last.threads[0].id));
     assert.equal((await api(path, other)).status, 404);
   } finally {
     try {

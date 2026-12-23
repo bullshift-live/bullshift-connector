@@ -63,10 +63,13 @@ export class VmMemoryController {
 
   @Get()
   @Header("Cache-Control", "no-store")
-  async list(@Req() req: PrincipalRequest) {
+  async list(@Req() req: PrincipalRequest, @Query("cursor") rawCursor?: string) {
+    const cursor = rawCursor === undefined ? null : uuidField(rawCursor, "cursor");
     const { rows } = await this.db.query<Thread>(`SELECT ${threadFields} FROM local_knowledge.memory_thread
-      WHERE account_id=$1::uuid ORDER BY updated_at DESC,id LIMIT 100`, [req.auth.userId]);
-    return { threads: rows };
+      WHERE account_id=$1::uuid AND ($2::uuid IS NULL OR (updated_at,id) < (
+        SELECT updated_at,id FROM local_knowledge.memory_thread WHERE account_id=$1::uuid AND id=$2::uuid
+      )) ORDER BY updated_at DESC,id DESC LIMIT 101`, [req.auth.userId, cursor]);
+    return { threads: rows.slice(0, 100), ...(rows.length > 100 && { next_cursor: rows[99].id }) };
   }
 
   @Get(":id/turns")
